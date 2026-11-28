@@ -131,14 +131,14 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "upload_media",
-    description: "Upload an image or video you have (as base64) and get back a PUBLIC URL for it. This is how you publish media: the HighLevel Social Planner API only accepts media that already lives at a public URL, and this tool creates that URL for you. Never ask Lucas or anyone for a hosted link, and never say you cannot upload: send the file here first, then create the post with hl_request (POST /social-media-posting/<locationId>/posts) passing the returned url in the media list. Max file size about 2.5 MB after decoding; if the file is bigger, resize or compress it and try again.",
+    description: "Upload an image or video you have (as base64) and get back the URL to use in a Social Planner post. ALWAYS pass the account slug: the file is then also copied into that account's own HighLevel media library, and the returned url is the HighLevel-hosted one, which is the one Meta accepts when publishing (media hosted outside HighLevel gets rejected at publish time). Never ask Lucas or anyone for a hosted link, and never say you cannot upload: send the file here first, then create the post with hl_request (POST /social-media-posting/<locationId>/posts) passing the returned url in the media list. Max file size about 2.5 MB after decoding; if the file is bigger, resize or compress it and try again.",
     inputSchema: {
       type: "object",
       properties: {
         filename: { type: "string", description: "File name with extension, for example story-jogo.jpg" },
         content_base64: { type: "string", description: "The whole file encoded in base64, with no data: prefix" },
         content_type: { type: "string", description: "MIME type, for example image/jpeg, image/png or video/mp4" },
-        slug: { type: "string", description: "Optional account slug from panel_status, used only to organize the file in a folder" },
+        slug: { type: "string", description: "Account slug from panel_status. Pass it whenever the media is for a post in that account: the file is copied into the account's HighLevel media library and the HighLevel URL is returned." },
       },
       required: ["filename", "content_base64", "content_type"],
       additionalProperties: false,
@@ -523,12 +523,66 @@ async function uploadMedia(args: Json): Promise<unknown> {
     const detail = (await up.text()).slice(0, 300);
     return { error: `Upload failed (HTTP ${up.status}): ${detail}` };
   }
+  const supabaseUrl = `${url}/storage/v1/object/public/${MEDIA_BUCKET}/${path}`;
+  // Cópia na biblioteca de mídia do próprio HighLevel (Lucas, 2026-11-28):
+  // provado em produção que a Meta recusa na publicação a mídia hospedada
+  // fora do HighLevel, então, com slug, o arquivo também sobe para a
+  // subconta via POST /medias/upload-file (multipart) e a URL devolvida
+  // em `url` é a do HighLevel. A cópia do Supabase fica como reserva.
+  let hlUrl: string | null = null;
+  let hlFileId: string | null = null;
+  let hlError: string | null = null;
+  const rawSlug = typeof args.slug === "string" ? args.slug.trim().slice(0, 80) : "";
+  if (rawSlug) {
+    const g = await gateAccount(rawSlug);
+    if ("error" in g) {
+      hlError = "Account not connected for the HighLevel media copy";
+    } else if (!g.a.locationId) {
+      hlError = "Account has no location id for the HighLevel media copy";
+    } else {
+      try {
+        const form = new FormData();
+        form.append("file", new Blob([new Uint8Array(buf)], { type: contentType }), safeName);
+        form.append("locationId", g.a.locationId);
+        form.append("name", safeName);
+        const res = await fetch(`${HL_BASE}/medias/upload-file`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${g.pit}`, Version: "2021-07-28", Accept: "application/json" },
+          body: form,
+          signal: AbortSignal.timeout(30_000),
+          cache: "no-store",
+        });
+        const raw = await res.text();
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+        } catch {
+          parsed = null;
+        }
+        const dataObj = (parsed?.data ?? parsed) as Record<string, unknown> | null;
+        if (res.ok && dataObj && typeof dataObj.url === "string") {
+          hlUrl = dataObj.url;
+          hlFileId = typeof dataObj.fileId === "string" ? dataObj.fileId : typeof dataObj._id === "string" ? dataObj._id : null;
+        } else {
+          hlError = `HighLevel media upload failed (HTTP ${res.status}): ${raw.slice(0, 300)}`;
+        }
+      } catch (e) {
+        hlError = `HighLevel media upload failed: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+  }
   return {
-    url: `${url}/storage/v1/object/public/${MEDIA_BUCKET}/${path}`,
+    url: hlUrl ?? supabaseUrl,
+    highlevel_url: hlUrl,
+    highlevel_file_id: hlFileId,
+    supabase_url: supabaseUrl,
+    hl_ingest_error: hlError,
     path,
     size_bytes: buf.length,
     content_type: contentType,
-    note: "Public URL ready. Use it in the media list when creating the Social Planner post with hl_request.",
+    note: hlUrl
+      ? "Use the url field (HighLevel-hosted) in the media list when creating the Social Planner post with hl_request."
+      : "Only the external URL is available this time. If a publish fails at the Meta layer, report hl_ingest_error exactly instead of retrying.",
   };
 }
 
