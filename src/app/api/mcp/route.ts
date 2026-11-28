@@ -408,6 +408,56 @@ async function gateAccount(slug: string): Promise<{ a: (typeof ACCOUNTS)[number]
 const MEDIA_BUCKET = "agent-media";
 let mediaBucketReady = false;
 
+// Política de limpeza do bucket (Lucas, 2026-11-28): o arquivo só
+// precisa viver até o HighLevel buscar a mídia e o post sair, então
+// tudo com mais de 30 dias é apagado automaticamente, no máximo uma
+// varredura por dia, aproveitando as próprias chamadas de upload.
+// Falha na limpeza nunca bloqueia um upload.
+const MEDIA_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+let lastMediaCleanup = 0;
+
+async function cleanupExpiredMedia(url: string, auth: Record<string, string>): Promise<void> {
+  const now = Date.now();
+  if (now - lastMediaCleanup < 24 * 60 * 60 * 1000) return;
+  lastMediaCleanup = now;
+  try {
+    const list = async (prefix: string): Promise<Array<{ name: string; id?: string | null; created_at?: string }>> => {
+      const res = await fetch(`${url}/storage/v1/object/list/${MEDIA_BUCKET}`, {
+        method: "POST",
+        headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({ prefix, limit: 100, offset: 0, sortBy: { column: "created_at", order: "asc" } }),
+        cache: "no-store",
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as Array<{ name: string; id?: string | null; created_at?: string }>;
+      return Array.isArray(data) ? data : [];
+    };
+    const cutoff = now - MEDIA_RETENTION_MS;
+    const expired: string[] = [];
+    const top = await list("");
+    for (const entry of top.slice(0, 20)) {
+      if (entry.id) continue; // arquivo solto na raiz não existe neste desenho; pastas têm id null
+      const files = await list(entry.name);
+      for (const f of files) {
+        const created = f.created_at ? Date.parse(f.created_at) : Number((f.name ?? "").split("-")[0]);
+        if (Number.isFinite(created) && created < cutoff) expired.push(`${entry.name}/${f.name}`);
+        if (expired.length >= 200) break;
+      }
+      if (expired.length >= 200) break;
+    }
+    if (expired.length > 0) {
+      await fetch(`${url}/storage/v1/object/${MEDIA_BUCKET}`, {
+        method: "DELETE",
+        headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({ prefixes: expired }),
+        cache: "no-store",
+      });
+    }
+  } catch {
+    // Limpeza é oportunista: qualquer erro aqui é ignorado de propósito.
+  }
+}
+
 async function uploadMedia(args: Json): Promise<unknown> {
   const url = (process.env.SUPABASE_URL ?? "").replace(/\/+$/, "");
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
@@ -462,6 +512,7 @@ async function uploadMedia(args: Json): Promise<unknown> {
     }
     mediaBucketReady = true;
   }
+  await cleanupExpiredMedia(url, auth);
   const up = await fetch(`${url}/storage/v1/object/${MEDIA_BUCKET}/${path}`, {
     method: "POST",
     headers: { ...auth, "Content-Type": contentType, "x-upsert": "false" },
