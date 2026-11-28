@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { ACCOUNTS, notConnectedReason } from "@/lib/accounts";
 import { getPitToken, hasResolvedToken } from "@/lib/pit";
 import { SERVICE_CONFIG } from "@/lib/services";
-import { effectivePriority, getState, makeLogEntry, makeTask, mutateState, stateConfigured, type PanelTask } from "@/lib/state";
+import { appendLog, effectivePriority, getState, makeLogEntry, makeSuggestion, makeTask, mutateState, stateConfigured, type PanelTask } from "@/lib/state";
 import { getAnalytics, ingestAnalytics } from "@/lib/analytics";
 import { fetchV2Account } from "@/lib/v2data";
 import { accountHealthV2, diagnosisFor, doNextFor } from "@/lib/v2insights";
@@ -215,6 +215,37 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: "object",
       properties: { slug: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 200 } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "register_suggestion",
+    description: "Register a suggestion for one account in the panel, on that account's page, as the first block Lucas reviews: what to do, why it matters, the complete plan in markdown and a ready-to-paste execution prompt. A suggestion only counts when registered here; a suggestion mentioned only in chat does NOT count. Check list_suggestions first and never duplicate an open suggestion with the same meaning. plan_md and prompt are mandatory and must be complete: Lucas only approves and dispatches, he never writes the plan. Same validation as the panel: title at least 5 chars, why at least 10, plan_md at least 40, prompt at least 20.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slug: { type: "string", description: "Account slug from panel_status" },
+        agent: { type: "string", description: "Your agent name, e.g. Account Manager, SEO, Head of Growth. Required." },
+        title: { type: "string", description: "What to do, max 300 chars" },
+        why: { type: "string", description: "Why it matters, with data when you have it, max 2000 chars" },
+        plan_md: { type: "string", description: "The complete plan in markdown: steps and how to do it, max 20000 chars" },
+        prompt: { type: "string", description: "Ready-to-paste execution prompt for the responsible agent, max 8000 chars" },
+      },
+      required: ["slug", "agent", "title", "why", "plan_md", "prompt"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_suggestions",
+    description: "List the suggestions already registered in the panel for one account, newest first, with status (nova, aprovada, descartada, feita). Check this before register_suggestion to avoid duplicates. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slug: { type: "string", description: "Account slug from panel_status" },
+        status: { type: "string", enum: ["nova", "aprovada", "descartada", "feita", "all"], description: "Default all" },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Default 30" },
+      },
+      required: ["slug"],
       additionalProperties: false,
     },
   },
@@ -730,6 +761,68 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       const limit = typeof args.limit === "number" ? Math.min(200, Math.max(1, Math.floor(args.limit))) : 30;
       const entries = [...s.log].filter((e) => !slug || e.slug === slug).sort((x, y) => (x.at < y.at ? 1 : -1)).slice(0, limit);
       return { configured: true, entries };
+    }
+    case "register_suggestion": {
+      // Mesma gravação e mesma validação da rota /api/openbot/suggestions,
+      // mas pela porta dos agentes (x-panel-key): nenhum agente precisa da
+      // chave da ponte aposentada para registrar sugestão no painel.
+      const g = await gateAccount(str(args.slug, 80) ?? "");
+      if ("error" in g) return g.error;
+      const agent = str(args.agent, 60) ?? "";
+      const title = str(args.title, 300) ?? "";
+      const why = str(args.why, 2000) ?? "";
+      const planMd = str(args.plan_md, 20000) ?? "";
+      const prompt = str(args.prompt, 8000) ?? "";
+      if (!agent) return { error: "agent is required (your agent name, e.g. SEO)" };
+      if (title.length < 5) return { error: "title is required (what to do, at least 5 characters)" };
+      if (why.length < 10) return { error: "why is required (why it matters, at least 10 characters)" };
+      if (planMd.length < 40) {
+        return { error: "plan_md is incomplete: send the complete plan in markdown (steps and how to do it)" };
+      }
+      if (prompt.length < 20) {
+        return { error: "prompt is incomplete: send the ready-to-paste execution prompt for the responsible agent" };
+      }
+      if (!stateConfigured()) return { error: "Internal storage is not configured" };
+      const suggestion = makeSuggestion({
+        locationId: g.a.locationId as string,
+        slug: g.a.slug,
+        agent,
+        title,
+        why,
+        planMd,
+        prompt,
+      });
+      await mutateState((s) => {
+        // Idempotente: se a mutateState reaplicar a função, não duplica.
+        if (!s.suggestions.some((x) => x.id === suggestion.id)) s.suggestions.push(suggestion);
+      });
+      await appendLog(
+        makeLogEntry({
+          slug: g.a.slug,
+          account: g.a.name,
+          action: "agent",
+          by: agent,
+          kind: "log",
+          status: "completed",
+          title: `Nova sugestão do agente ${agent}: ${title}`.slice(0, 300),
+        }),
+      );
+      return { ok: true, suggestion };
+    }
+    case "list_suggestions": {
+      const slug = str(args.slug, 80) ?? "";
+      const a = ACCOUNTS.find((x) => x.slug === slug);
+      if (!a) return { error: "Unknown account slug" };
+      if (!stateConfigured()) return { configured: false, suggestions: [] };
+      const s = await getState(0);
+      const status = str(args.status, 12) ?? "all";
+      const limit = clampNum(args.limit, 30, 1, 100);
+      const suggestions = s.suggestions
+        .filter((x) => x.slug === slug)
+        .filter((x) => (status === "all" ? true : x.status === status))
+        .sort((x, y) => (x.createdAt < y.createdAt ? 1 : -1))
+        .slice(0, limit);
+      return { configured: true, slug, name: a.name, suggestions };
     }
     case "ingest_reputation": {
       const slug = str(args.slug, 80) ?? "";
