@@ -442,19 +442,23 @@ async function uploadMedia(args: Json): Promise<unknown> {
   const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeName}`;
   const auth = { apikey: key, Authorization: `Bearer ${key}` };
   if (!mediaBucketReady) {
+    // A API de Storage do Supabase responde 400 (e não 404) quando o
+    // bucket ainda não existe, então qualquer check não OK leva à
+    // tentativa de criação; "já existe" também é sucesso.
     const chk = await fetch(`${url}/storage/v1/bucket/${MEDIA_BUCKET}`, { headers: auth, cache: "no-store" });
-    if (chk.status === 404) {
+    if (!chk.ok) {
       const mk = await fetch(`${url}/storage/v1/bucket`, {
         method: "POST",
         headers: { ...auth, "Content-Type": "application/json" },
         body: JSON.stringify({ id: MEDIA_BUCKET, name: MEDIA_BUCKET, public: true }),
         cache: "no-store",
       });
-      if (!mk.ok && mk.status !== 409) {
-        return { error: `Could not prepare the media bucket (HTTP ${mk.status})` };
+      if (!mk.ok) {
+        const detail = (await mk.text()).slice(0, 300);
+        if (mk.status !== 409 && !/already exists/i.test(detail)) {
+          return { error: `Could not prepare the media bucket (HTTP ${mk.status}): ${detail}` };
+        }
       }
-    } else if (!chk.ok) {
-      return { error: `Could not check the media bucket (HTTP ${chk.status})` };
     }
     mediaBucketReady = true;
   }
