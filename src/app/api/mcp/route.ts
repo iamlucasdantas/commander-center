@@ -130,6 +130,21 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "upload_media",
+    description: "Upload an image or video you have (as base64) and get back a PUBLIC URL for it. This is how you publish media: the HighLevel Social Planner API only accepts media that already lives at a public URL, and this tool creates that URL for you. Never ask Lucas or anyone for a hosted link, and never say you cannot upload: send the file here first, then create the post with hl_request (POST /social-media-posting/<locationId>/posts) passing the returned url in the media list. Max file size about 2.5 MB after decoding; if the file is bigger, resize or compress it and try again.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        filename: { type: "string", description: "File name with extension, for example story-jogo.jpg" },
+        content_base64: { type: "string", description: "The whole file encoded in base64, with no data: prefix" },
+        content_type: { type: "string", description: "MIME type, for example image/jpeg, image/png or video/mp4" },
+        slug: { type: "string", description: "Optional account slug from panel_status, used only to organize the file in a folder" },
+      },
+      required: ["filename", "content_base64", "content_type"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "update_custom_value",
     description: "Update one custom value of an account's HighLevel subaccount (for example the next-match fields: opponent, match links, email subject). Get custom_value_id and the current name from list_custom_values; the name must be sent back unchanged. Credential-looking values cannot be changed here.",
     inputSchema: {
@@ -381,6 +396,85 @@ async function gateAccount(slug: string): Promise<{ a: (typeof ACCOUNTS)[number]
   const pit = await getPitToken(a);
   if (!pit) return { error: { slug, name: a.name, status: notConnectedReason(a) } };
   return { a, pit };
+}
+
+// Upload de mídia dos agentes (pedido do Lucas, 2026-11-28): o Social
+// Planner do HighLevel só aceita mídia que já vive numa URL pública, e
+// os agentes não tinham onde hospedar o arquivo, então travavam e
+// pediam upload manual. Esta função guarda o arquivo num bucket
+// PÚBLICO do Supabase da Central de Clientes e devolve a URL pública,
+// fechando o caminho postar sem humano: agente -> upload_media -> URL
+// -> hl_request cria o post. Bucket criado sob demanda, uma vez.
+const MEDIA_BUCKET = "agent-media";
+let mediaBucketReady = false;
+
+async function uploadMedia(args: Json): Promise<unknown> {
+  const url = (process.env.SUPABASE_URL ?? "").replace(/\/+$/, "");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
+  if (!url || !key) return { error: "Media storage is not configured on the server" };
+  const filenameRaw = typeof args.filename === "string" ? args.filename : "";
+  const safeName =
+    filenameRaw
+      .split(/[\\/]/)
+      .pop()!
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 80) || "file";
+  const contentType = typeof args.content_type === "string" ? args.content_type.trim().toLowerCase() : "";
+  if (!/^(image|video)\/[a-z0-9.+-]+$/.test(contentType)) {
+    return { error: "content_type must be an image or video MIME type, for example image/jpeg" };
+  }
+  let b64 = typeof args.content_base64 === "string" ? args.content_base64 : "";
+  const comma = b64.indexOf(",");
+  if (b64.startsWith("data:") && comma > 0) b64 = b64.slice(comma + 1);
+  b64 = b64.replace(/\s+/g, "");
+  if (!b64) return { error: "content_base64 is required" };
+  if (b64.length > 3_400_000) {
+    return { error: "File too large: the limit is about 2.5 MB. Resize or compress the file and try again." };
+  }
+  const buf = Buffer.from(b64, "base64");
+  if (buf.length === 0) return { error: "content_base64 did not decode to a file" };
+  if (buf.length > 2_500_000) {
+    return { error: "File too large: the limit is about 2.5 MB. Resize or compress the file and try again." };
+  }
+  const folderRaw = typeof args.slug === "string" ? args.slug : "";
+  const folder = folderRaw.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "geral";
+  const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeName}`;
+  const auth = { apikey: key, Authorization: `Bearer ${key}` };
+  if (!mediaBucketReady) {
+    const chk = await fetch(`${url}/storage/v1/bucket/${MEDIA_BUCKET}`, { headers: auth, cache: "no-store" });
+    if (chk.status === 404) {
+      const mk = await fetch(`${url}/storage/v1/bucket`, {
+        method: "POST",
+        headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({ id: MEDIA_BUCKET, name: MEDIA_BUCKET, public: true }),
+        cache: "no-store",
+      });
+      if (!mk.ok && mk.status !== 409) {
+        return { error: `Could not prepare the media bucket (HTTP ${mk.status})` };
+      }
+    } else if (!chk.ok) {
+      return { error: `Could not check the media bucket (HTTP ${chk.status})` };
+    }
+    mediaBucketReady = true;
+  }
+  const up = await fetch(`${url}/storage/v1/object/${MEDIA_BUCKET}/${path}`, {
+    method: "POST",
+    headers: { ...auth, "Content-Type": contentType, "x-upsert": "false" },
+    body: new Uint8Array(buf),
+    cache: "no-store",
+  });
+  if (!up.ok) {
+    const detail = (await up.text()).slice(0, 300);
+    return { error: `Upload failed (HTTP ${up.status}): ${detail}` };
+  }
+  return {
+    url: `${url}/storage/v1/object/public/${MEDIA_BUCKET}/${path}`,
+    path,
+    size_bytes: buf.length,
+    content_type: contentType,
+    note: "Public URL ready. Use it in the media list when creating the Social Planner post with hl_request.",
+  };
 }
 
 async function callTool(name: string, args: Json): Promise<unknown> {
@@ -641,6 +735,9 @@ async function callTool(name: string, args: Json): Promise<unknown> {
         };
       }
       return { slug: g.a.slug, status, data };
+    }
+    case "upload_media": {
+      return uploadMedia(args);
     }
     case "update_custom_value": {
       const g = await gateAccount(str(args.slug, 80) ?? "");
