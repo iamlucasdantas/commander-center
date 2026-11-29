@@ -14,6 +14,13 @@ import { getAgencyAccessToken } from "@/lib/agency";
 //   Chave rotacionada em 2026-11-27 a pedido do Lucas: a cópia antiga
 //   divergiu da env e passou a ser recusada; a nova vive na env de
 //   produção e nos arquivos de comando dos agentes.
+//   ROTAÇÃO 2026-11-29 (plano aprovado pelo Lucas): a chave da ponte
+//   passou em texto puro por um chat e os cofres dos agentes viveram
+//   divergindo entre dois nomes de variável. A troca definitiva usa a
+//   env OPENBOT_AGENT_KEY_NEXT (aceita junto com a atual) e o modo
+//   "rotate" abaixo: o agente busca a chave nova pela própria ponte,
+//   autenticado pela chave atual, sem o valor passar por chat. Ao
+//   fechar a rotação, NEXT é apagada e a nova vira OPENBOT_AGENT_KEY.
 //   Body: { location_id, method, path, body? }
 // O servidor lê o token da location direto do Supabase, chama a API
 // do HighLevel com ele e devolve SÓ a resposta do HighLevel (JSON e
@@ -39,12 +46,23 @@ function bridgeError(status: number, error: string) {
   return NextResponse.json({ ok: false, error }, { status });
 }
 
-function keyOk(provided: string | null): boolean {
-  const expected = process.env.OPENBOT_AGENT_KEY;
-  if (!expected || !provided) return false;
+function keyMatches(provided: string, expected: string): boolean {
   const a = Buffer.from(provided);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function keyOk(provided: string | null): boolean {
+  if (!provided) return false;
+  const current = process.env.OPENBOT_AGENT_KEY;
+  if (current && keyMatches(provided, current)) return true;
+  // ROTAÇÃO (2026-11-29): enquanto a env OPENBOT_AGENT_KEY_NEXT existir,
+  // a chave nova também é aceita, pra nenhum agente cair durante a
+  // troca. Quando a rotação fecha, a env NEXT é apagada e a chave
+  // antiga é promovida a OPENBOT_AGENT_KEY.
+  const next = process.env.OPENBOT_AGENT_KEY_NEXT;
+  if (next && keyMatches(provided, next)) return true;
+  return false;
 }
 
 /** Token da location lido do Supabase na hora (cache de 60s, igual ao pit.ts). */
@@ -170,6 +188,28 @@ export async function POST(req: Request) {
 
   const method = typeof payload?.method === "string" ? payload.method.toUpperCase() : "";
   const path = payload?.path;
+
+  // MODO ROTAÇÃO (2026-11-29): quem já tem uma chave válida busca a
+  // chave nova AQUI, pela própria ponte, sem o valor passar por chat,
+  // arquivo de comando ou cofre de outro agente. Sem a env NEXT
+  // configurada, 409. A busca fica registrada no log do painel, sem
+  // nenhum segredo.
+  if (payload?.mode === "rotate") {
+    const next = process.env.OPENBOT_AGENT_KEY_NEXT;
+    if (!next) return bridgeError(409, "No rotation in progress");
+    await appendLog(
+      makeLogEntry({
+        slug: "openbot",
+        account: "OpenBot bridge",
+        action: "agent",
+        by: "OpenBot bridge",
+        kind: "log",
+        status: "completed",
+        title: "OpenBot bridge: key rotation fetched by an agent",
+      }),
+    );
+    return NextResponse.json({ ok: true, next_key: next });
+  }
 
   if (payload?.mode === "agency") {
     if (!METHODS.has(method)) {
