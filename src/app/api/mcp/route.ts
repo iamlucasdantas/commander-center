@@ -7,7 +7,7 @@ import { getAnalytics, ingestAnalytics } from "@/lib/analytics";
 import { fetchV2Account } from "@/lib/v2data";
 import { accountHealthV2, diagnosisFor, doNextFor } from "@/lib/v2insights";
 import { hlLink } from "@/lib/v2data";
-import { reputationLine } from "@/lib/reputation";
+import { reputationHasNumbers, reputationLine } from "@/lib/reputation";
 
 // Porta dos agentes do OpenBot (pedido do Lucas, 2026-11-25): o
 // Commander Center passa a ser a central principal de tarefas e os
@@ -1037,7 +1037,10 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       if (!args.snapshot || typeof args.snapshot !== "object") return { error: "snapshot is required" };
       const state = await ingestAnalytics({ reputation: { [slug]: args.snapshot as never } });
       const saved = state.reputation?.[slug];
-      return saved ? { ok: true, saved: reputationLine(saved), collectedAt: saved.collectedAt } : { error: "snapshot rejected: collectedAt and gbpLocation are required" };
+      if (!saved) return { error: "snapshot rejected: collectedAt and gbpLocation are required" };
+      return saved.error
+        ? { ok: true, recordedError: saved.error, failedAt: saved.failedAt ?? null, numbersFrom: reputationHasNumbers(saved) ? saved.collectedAt : null, saved: reputationLine(saved) }
+        : { ok: true, saved: reputationLine(saved), collectedAt: saved.collectedAt };
     }
     default:
       return { error: `Unknown tool ${name}` };

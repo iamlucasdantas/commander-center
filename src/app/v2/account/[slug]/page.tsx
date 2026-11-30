@@ -9,6 +9,7 @@ import {
 import { money } from "@/lib/insights";
 import { SERVICE_CONFIG } from "@/lib/services";
 import { getAnalytics } from "@/lib/analytics";
+import { reputationHasNumbers } from "@/lib/reputation";
 import { fetchAccountDetail, type AccountDetail, type CallSummary } from "@/lib/hl";
 import { getState, stateConfigured } from "@/lib/state";
 import { groupLogEntries } from "@/lib/v2log";
@@ -840,13 +841,28 @@ function ReviewsCard({ rep }: { rep: import("@/lib/reputation").ReputationSnapsh
   )?.averageRating ?? null;
   const avgDelta = prevAvg !== null && rep.averageRating !== null ? rep.averageRating - prevAvg : null;
   const hasActions = [rep.calls30, rep.websiteClicks30, rep.directions30].some((v) => v !== null && v !== undefined);
+  const failed = rep.failedAt
+    ? new Date(rep.failedAt).toLocaleString("en-US", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: TZ })
+    : null;
+  if (!reputationHasNumbers(rep)) {
+    return (
+      <>
+        <h2>Google reviews{rep.title ? ` · ${rep.title}` : ""}</h2>
+        <div className="card">
+          <p className="hint" style={{ color: "#FFD97C" }}>
+            No data: the collection{failed ? ` on ${failed} Chicago` : ""} failed ({rep.error}) and there is no earlier good collection.
+          </p>
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <h2>Google reviews{rep.title ? ` · ${rep.title}` : ""}</h2>
       <div className="card" title="Source: Google Business Profile, daily snapshot from the reputation collector.">
         {rep.error && (
           <p className="hint" style={{ color: "#FFD97C", marginBottom: 10 }}>
-            Last collection failed ({rep.error}); showing the last good numbers.
+            Latest collection{failed ? ` (${failed} Chicago)` : ""} failed: {rep.error}. The numbers below are from {collected} Chicago, not from today.
           </p>
         )}
         <div className="kpis" style={{ marginTop: 4 }}>
