@@ -263,6 +263,23 @@ details.notconnected summary { cursor: pointer; font-weight: 700; font-size: 15p
 .tagbtn { background: transparent; border: 1px solid #3A2E28; color: #B7A69B; font-family: "Poppins", sans-serif; font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px; cursor: pointer; }
 .tagbtn:hover { color: #F7EFE9; }
 .tagbtn:disabled { opacity: .5; cursor: default; }
+/* Botão "Start" das tarefas (2026-12-02): manda ao Mourinho. Alvo de
+   toque de 44px (Apple HIG; WCAG 2.5.5) porque é a ação principal. */
+.taskactions { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; flex: none; max-width: 52%; }
+.startbox { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.startbtn { min-height: 40px; min-width: 92px; white-space: nowrap; }
+.startbtn.mini { min-height: 34px; }
+.startok { color: #7CE3A8; font-size: 11.5px; font-weight: 600; text-align: right; }
+.startbad { color: #FF9D9D; font-size: 11.5px; font-weight: 600; text-align: right; max-width: 240px; }
+@media (max-width: 640px) {
+  .taskrow { flex-wrap: wrap; }
+  .taskmain { flex-basis: calc(100% - 34px); }
+  .taskactions { max-width: none; width: 100%; justify-content: flex-start; padding-left: 31px; }
+  .startbox { align-items: flex-start; width: 100%; }
+  .startbtn { width: 100%; min-height: 44px; font-size: 14px; }
+  .startok, .startbad { text-align: left; }
+  .tagbtn { min-height: 34px; padding: 6px 12px; }
+}
 .checkline2 { display: inline-flex; gap: 7px; align-items: center; font-size: 12.5px; color: #CBBBAE; cursor: pointer; }
 .checkline2 input { accent-color: #EB611C; width: 15px; height: 15px; }
 

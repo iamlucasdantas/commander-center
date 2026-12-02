@@ -16,6 +16,7 @@ import { groupLogEntries } from "@/lib/v2log";
 import LeadList from "@/components/LeadList";
 import GroupedLog from "@/components/v2/GroupedLog";
 import SuggestionsSection from "@/components/SuggestionsSection";
+import ClientTasks from "@/components/v2/ClientTasks";
 import { Delta, Pie, PIE_COLORS, Spark, TZ } from "@/components/viz";
 
 export const dynamic = "force-dynamic";
@@ -155,6 +156,10 @@ export default async function V2AccountPage({
   const suggestions = stateConfigured()
     ? (await getState(0)).suggestions.filter((e) => e.slug === slug)
     : [];
+  // Tarefas abertas do cliente com o botão "Start" (2026-12-02).
+  const clientTasks = stateConfigured()
+    ? (await getState(0)).tasks.filter((t) => t.project === slug && t.status === "open")
+    : [];
 
   return (
     <div>
@@ -184,6 +189,8 @@ export default async function V2AccountPage({
         <span style={{ color: "#B7A69B" }}>{h.reason}</span>
         <p style={{ width: "100%", margin: "2px 0 0", fontSize: 15, lineHeight: 1.6, color: "#FCE3D4" }}>{diagnosis}</p>
       </div>
+
+      <ClientTasks slug={slug} initial={clientTasks} />
 
       <SuggestionsSection initial={suggestions} />
 

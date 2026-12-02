@@ -23,6 +23,66 @@ function fmtDate(iso: string): string {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
 }
 
+function fmtStamp(iso: string): string {
+  return new Date(iso).toLocaleString("en-US", {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago",
+  });
+}
+
+/**
+ * "Start" (pedido do Lucas, 2026-12-02): manda a tarefa ao Mourinho
+ * (Chief of Staff) pelo /api/tasks/start. Ele monta o time e começa; se
+ * faltar algo do Lucas, entrevista no chat do OpenBot. O botão mostra o
+ * recibo do último envio.
+ */
+export function StartButton({ task, onDone }: { task: PanelTask; onDone: (t: PanelTask) => void }) {
+  const [state, setState] = useState<"idle" | "sending">("idle");
+  const [err, setErr] = useState<string | null>(null);
+  const sent = task.start?.status === "sent";
+
+  async function start(force: boolean) {
+    if (state === "sending") return;
+    setState("sending");
+    setErr(null);
+    try {
+      const res = await fetch("/api/tasks/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: task.id, force }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.task) onDone(data.task as PanelTask);
+      if (!res.ok || !data.ok) setErr(data.error ?? "Could not send. Try again.");
+    } catch {
+      setErr("No connection. Try again.");
+    }
+    setState("idle");
+  }
+
+  if (task.status !== "open") return null;
+  return (
+    <span className="startbox">
+      <button
+        type="button"
+        className={sent ? "btn mini startbtn" : "btn startbtn"}
+        disabled={state === "sending"}
+        onClick={() => start(sent)}
+        title="Send this task to Mourinho (Chief of Staff). He picks the agents and starts; if he needs something from you, he interviews you in OpenBot."
+      >
+        {state === "sending" ? "Sending…" : sent ? "Start again" : "▶ Start"}
+      </button>
+      {task.start && !err && (
+        <small className={task.start.status === "sent" ? "startok" : "startbad"}>
+          {task.start.status === "sent"
+            ? `Sent to Mourinho · ${fmtStamp(task.start.requestedAt)}`
+            : `Not sent · ${task.start.error ?? "error"}`}
+        </small>
+      )}
+      {err && <small className="startbad">{err}</small>}
+    </span>
+  );
+}
+
 export default function TasksPanel({ initialTasks }: { initialTasks: PanelTask[] }) {
   const [tasks, setTasks] = useState<PanelTask[]>(initialTasks);
   const [title, setTitle] = useState("");
@@ -134,7 +194,8 @@ export default function TasksPanel({ initialTasks }: { initialTasks: PanelTask[]
           </span>
           {t.note && <span className="tasknote">{t.note}</span>}
         </div>
-        <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flex: "none" }}>
+        <span className="taskactions">
+          <StartButton task={t} onDone={(u) => setTasks((prev) => prev.map((x) => (x.id === u.id ? u : x)))} />
           {t.status === "open" && ([1, 2, 3] as const).map((n) => (
             <button
               key={n}
