@@ -3,7 +3,9 @@
 // Pee Wee's, Mi Rancho e outras têm gestão de reputação ou KPI de
 // avaliações no contrato, e o painel só mostrava a pendência, porque
 // o HighLevel não expõe avaliações à chave PIT (ver services.ts,
-// PEND_REPUTATION).
+// PEND_REPUTATION). Decisão do Lucas em 2026-12-02: fonte = GBP pelo
+// Composio (conexão "Perfis dos clientes"), só para os perfis que a
+// conexão lê com nota e total; os demais mostram "sem dado".
 //
 // Fonte: Google Business Profile API, lida pelo Composio (toolkit
 // google_business_profile) por um coletor que roda num agente do
@@ -27,7 +29,11 @@ export interface ReputationReview {
 }
 
 export interface ReputationSnapshot {
-  collectedAt: string; // ISO
+  /** ISO da coleta que produziu os números abaixo. Coleta com erro NÃO
+   *  move esta data (ver failedAt), para número velho nunca parecer de hoje. */
+  collectedAt: string;
+  /** ISO da última tentativa que falhou, quando a última tentativa falhou. */
+  failedAt?: string;
   /** Resource name do GBP: accounts/{id}/locations/{id}. */
   gbpLocation: string;
   /** Título da location no Google. */
@@ -99,8 +105,22 @@ export function normalizeReputation(raw: unknown): ReputationSnapshot | null {
           replied: typeof h.replied === "number" ? num(h.replied) : undefined,
         }))
     : [];
+  const error = typeof raw.error === "string" ? raw.error : undefined;
+  let collectedAt = raw.collectedAt;
+  let failedAt = typeof raw.failedAt === "string" ? raw.failedAt : undefined;
+  // Conserto de dado salvo antes de 2026-11-30: a coleta com erro movia
+  // collectedAt para a hora da falha. O último ponto do histórico é o dia
+  // da última coleta boa; a hora da falha vira failedAt.
+  if (error && !failedAt && history.length > 0) {
+    const lastGood = history[history.length - 1].date;
+    if (collectedAt.slice(0, 10) !== lastGood) {
+      failedAt = collectedAt;
+      collectedAt = `${lastGood}T12:00:00.000Z`;
+    }
+  }
   return {
-    collectedAt: raw.collectedAt,
+    collectedAt,
+    failedAt: error ? failedAt : undefined,
     gbpLocation: raw.gbpLocation,
     title: typeof raw.title === "string" ? raw.title : undefined,
     totalReviews: num(raw.totalReviews),
@@ -116,8 +136,20 @@ export function normalizeReputation(raw: unknown): ReputationSnapshot | null {
     websiteClicks30: numOrNull(raw.websiteClicks30),
     directions30: numOrNull(raw.directions30),
     history,
-    error: typeof raw.error === "string" ? raw.error : undefined,
+    error,
   };
+}
+
+/** True quando nunca houve coleta boa: os números do snapshot não valem nada. */
+export function reputationHasNumbers(snap: ReputationSnapshot): boolean {
+  return !snap.error || snap.history.length > 0;
+}
+
+/** Decisão do Lucas, 02/12/2026: o painel só mostra número quando a ÚLTIMA
+ *  coleta foi boa. Coleta que falhou mostra "sem dado", nunca número antigo
+ *  (os últimos números bons ficam guardados só para o histórico). */
+export function reputationShowsNumbers(snap: ReputationSnapshot): boolean {
+  return !snap.error;
 }
 
 /** Funde a coleta nova com a anterior: histórico preservado, ponto do dia acrescentado. */
@@ -129,10 +161,25 @@ export function mergeReputation(prev: ReputationSnapshot | undefined, next: Repu
     const idx = history.findIndex((h) => h.date === today);
     if (idx >= 0) history[idx] = point;
     else history.push(point);
-    return { ...next, history: history.slice(-180) };
+    return { ...next, failedAt: undefined, error: undefined, history: history.slice(-180) };
   }
-  // Coleta que falhou: mantém os últimos números bons e anota o erro.
-  return prev ? { ...prev, collectedAt: next.collectedAt, error: next.error, history } : { ...next, history };
+  // Coleta que falhou: mantém os últimos números bons COM a data deles
+  // (collectedAt não anda) e anota o erro e a hora da falha. Sem coleta
+  // boa anterior, guarda só o erro: reputationHasNumbers() fica false.
+  if (prev && reputationHasNumbers(prev)) {
+    return { ...prev, failedAt: next.collectedAt, error: next.error, history };
+  }
+  return {
+    ...next,
+    failedAt: next.collectedAt,
+    totalReviews: 0, averageRating: null, new30: 0, newPrev30: 0, replied: 0, unreplied: 0,
+    repliedLast30: 0, avgReplyHours: null, negativeUnreplied: [], calls30: null, websiteClicks30: null, directions30: null,
+    history: [],
+  };
+}
+
+function shortDate(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-US", { month: "2-digit", day: "2-digit", timeZone: "America/Chicago" });
 }
 
 /** Delta do total de avaliações contra o ponto de N dias atrás, quando o histórico alcança. */
@@ -147,6 +194,8 @@ export function reputationDelta(snap: ReputationSnapshot, days: number): number 
 
 /** Frase curta para a lista de pendências e para os agentes. */
 export function reputationLine(snap: ReputationSnapshot): string {
+  const failed = snap.error ? `latest collection${snap.failedAt ? ` ${shortDate(snap.failedAt)}` : ""} failed: ${snap.error}` : "";
+  if (!reputationShowsNumbers(snap)) return `no data · ${failed}`;
   const avg = snap.averageRating !== null ? `${snap.averageRating.toFixed(1)}★` : "no rating";
-  return `${snap.totalReviews} Google reviews · ${avg} · ${snap.new30} new in 30 days · ${snap.unreplied} without reply`;
+  return `${snap.totalReviews} Google reviews · ${avg} · ${snap.new30} new in 30 days · ${snap.unreplied} without reply · collected ${shortDate(snap.collectedAt)}`;
 }

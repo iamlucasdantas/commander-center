@@ -53,7 +53,7 @@ const PEND_CALENDARS =
 const PEND_CAMPAIGNS =
   "Email campaigns are not measurable yet: the key has no campaigns scope.";
 const PEND_REPUTATION =
-  "Google reviews are not measurable yet: HighLevel exposes no review data to this key (reputation endpoints answer 404/401 with the current scopes). The review work runs inside HighLevel; the panel shows the pendency instead of an invented number.";
+  "Google reviews: no data. Reviews come from the Google Business Profile through the agency's Google connection, and this account's profile is not readable there yet (no manager access, no profile, or no reviews), so the panel shows no number instead of an old or invented one.";
 const PEND_STRIPE =
   "MRR is not in the panel yet: Stripe is connected outside the panel; bringing subscriptions and MRR in is a registered next step.";
 

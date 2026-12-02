@@ -7,7 +7,14 @@ import { getAnalytics, ingestAnalytics } from "@/lib/analytics";
 import { fetchV2Account } from "@/lib/v2data";
 import { accountHealthV2, diagnosisFor, doNextFor } from "@/lib/v2insights";
 import { hlLink } from "@/lib/v2data";
-import { reputationLine } from "@/lib/reputation";
+import { reputationHasNumbers, reputationLine, reputationShowsNumbers, type ReputationSnapshot } from "@/lib/reputation";
+
+/** Reputação para os agentes: com a última coleta falha, só "sem dado" (decisão do Lucas, 02/12/2026). */
+function repView(rep: ReputationSnapshot | undefined) {
+  if (!rep) return null;
+  if (!reputationShowsNumbers(rep)) return { noData: true, reason: rep.error ?? null, failedAt: rep.failedAt ?? null, gbpLocation: rep.gbpLocation };
+  return rep;
+}
 
 // Porta dos agentes do OpenBot (pedido do Lucas, 2026-11-25): o
 // Commander Center passa a ser a central principal de tarefas e os
@@ -618,10 +625,10 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       const snap = analytics.sites[slug];
       const rep = analytics.reputation?.[slug];
       if (a.sourceStatus !== "hl-location" || !(await hasResolvedToken(a))) {
-        return { slug, name: a.name, status: notConnectedReason(a), googleReviews: rep ?? null, website: snap ?? null };
+        return { slug, name: a.name, status: notConnectedReason(a), googleReviews: repView(rep), website: snap ?? null };
       }
       const d = await fetchV2Account(a);
-      if (!d) return { slug, name: a.name, status: "collection failed just now", googleReviews: rep ?? null };
+      if (!d) return { slug, name: a.name, status: "collection failed just now", googleReviews: repView(rep) };
       const h = accountHealthV2(d);
       const next = doNextFor(a, d, (area) => hlLink(a.locationId, area), snap?.gsc ?? null);
       return {
@@ -636,7 +643,7 @@ async function callTool(name: string, args: Json): Promise<unknown> {
         pipeline: { open: d.opportunitiesOpen, openValue: d.opportunitiesValue, idleCount: d.idleCount, idleValue: d.idleValue, won30Count: d.won30Count, won30Value: d.won30Value },
         doNext: next,
         website: snap ? { collectedAt: snap.collectedAt, ga4: snap.ga4 ? { sessions28: snap.ga4.sessions28, sessionsPrev28: snap.ga4.sessionsPrev28, users28: snap.ga4.users28 } : null, gsc: snap.gsc ? { clicks28: snap.gsc.clicks28, impressions28: snap.gsc.impressions28, position28: snap.gsc.position28, topQueries: snap.gsc.topQueries.slice(0, 10) } : null } : null,
-        googleReviews: rep ?? null,
+        googleReviews: repView(rep),
         pendencies: SERVICE_CONFIG[slug]?.pendencies ?? [],
         fetchedAt: new Date(d.fetchedAt).toISOString(),
       };
@@ -1037,7 +1044,10 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       if (!args.snapshot || typeof args.snapshot !== "object") return { error: "snapshot is required" };
       const state = await ingestAnalytics({ reputation: { [slug]: args.snapshot as never } });
       const saved = state.reputation?.[slug];
-      return saved ? { ok: true, saved: reputationLine(saved), collectedAt: saved.collectedAt } : { error: "snapshot rejected: collectedAt and gbpLocation are required" };
+      if (!saved) return { error: "snapshot rejected: collectedAt and gbpLocation are required" };
+      return saved.error
+        ? { ok: true, recordedError: saved.error, failedAt: saved.failedAt ?? null, panelShows: "no data", lastGoodKeptForHistory: reputationHasNumbers(saved) ? saved.collectedAt : null, saved: reputationLine(saved) }
+        : { ok: true, saved: reputationLine(saved), collectedAt: saved.collectedAt };
     }
     default:
       return { error: `Unknown tool ${name}` };
