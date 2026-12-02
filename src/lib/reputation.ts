@@ -3,7 +3,9 @@
 // Pee Wee's, Mi Rancho e outras têm gestão de reputação ou KPI de
 // avaliações no contrato, e o painel só mostrava a pendência, porque
 // o HighLevel não expõe avaliações à chave PIT (ver services.ts,
-// PEND_REPUTATION).
+// PEND_REPUTATION). Decisão do Lucas em 2026-12-02: fonte = GBP pelo
+// Composio (conexão "Perfis dos clientes"), só para os perfis que a
+// conexão lê com nota e total; os demais mostram "sem dado".
 //
 // Fonte: Google Business Profile API, lida pelo Composio (toolkit
 // google_business_profile) por um coletor que roda num agente do
@@ -143,6 +145,13 @@ export function reputationHasNumbers(snap: ReputationSnapshot): boolean {
   return !snap.error || snap.history.length > 0;
 }
 
+/** Decisão do Lucas, 02/12/2026: o painel só mostra número quando a ÚLTIMA
+ *  coleta foi boa. Coleta que falhou mostra "sem dado", nunca número antigo
+ *  (os últimos números bons ficam guardados só para o histórico). */
+export function reputationShowsNumbers(snap: ReputationSnapshot): boolean {
+  return !snap.error;
+}
+
 /** Funde a coleta nova com a anterior: histórico preservado, ponto do dia acrescentado. */
 export function mergeReputation(prev: ReputationSnapshot | undefined, next: ReputationSnapshot): ReputationSnapshot {
   const history = [...(prev?.history ?? [])];
@@ -186,8 +195,7 @@ export function reputationDelta(snap: ReputationSnapshot, days: number): number 
 /** Frase curta para a lista de pendências e para os agentes. */
 export function reputationLine(snap: ReputationSnapshot): string {
   const failed = snap.error ? `latest collection${snap.failedAt ? ` ${shortDate(snap.failedAt)}` : ""} failed: ${snap.error}` : "";
-  if (!reputationHasNumbers(snap)) return `no data · ${failed}`;
+  if (!reputationShowsNumbers(snap)) return `no data · ${failed}`;
   const avg = snap.averageRating !== null ? `${snap.averageRating.toFixed(1)}★` : "no rating";
-  const line = `${snap.totalReviews} Google reviews · ${avg} · ${snap.new30} new in 30 days · ${snap.unreplied} without reply`;
-  return snap.error ? `${failed} · last good numbers from ${shortDate(snap.collectedAt)}: ${line}` : line;
+  return `${snap.totalReviews} Google reviews · ${avg} · ${snap.new30} new in 30 days · ${snap.unreplied} without reply · collected ${shortDate(snap.collectedAt)}`;
 }

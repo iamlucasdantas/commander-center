@@ -9,7 +9,7 @@ import {
 import { money } from "@/lib/insights";
 import { SERVICE_CONFIG } from "@/lib/services";
 import { getAnalytics } from "@/lib/analytics";
-import { reputationHasNumbers } from "@/lib/reputation";
+import { reputationShowsNumbers } from "@/lib/reputation";
 import { fetchAccountDetail, type AccountDetail, type CallSummary } from "@/lib/hl";
 import { getState, stateConfigured } from "@/lib/state";
 import { groupLogEntries } from "@/lib/v2log";
@@ -277,7 +277,7 @@ function OverviewTab({
   const gaps = (cfg?.pendencies ?? []).map((p) =>
     stripeLive && p.startsWith("MRR is not in the panel yet")
       ? "MRR now lives on the Agency business page, from the daily Stripe snapshot."
-      : repLive && p.startsWith("Google reviews are not measurable yet")
+      : repLive && p.startsWith("Google reviews: no data")
         ? "Google reviews now live in the Website & Google tab, from the daily Google Business Profile snapshot."
         : p,
   );
@@ -844,13 +844,13 @@ function ReviewsCard({ rep }: { rep: import("@/lib/reputation").ReputationSnapsh
   const failed = rep.failedAt
     ? new Date(rep.failedAt).toLocaleString("en-US", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: TZ })
     : null;
-  if (!reputationHasNumbers(rep)) {
+  if (!reputationShowsNumbers(rep)) {
     return (
       <>
         <h2>Google reviews{rep.title ? ` · ${rep.title}` : ""}</h2>
         <div className="card">
           <p className="hint" style={{ color: "#FFD97C" }}>
-            No data: the collection{failed ? ` on ${failed} Chicago` : ""} failed ({rep.error}) and there is no earlier good collection.
+            No data: the latest collection{failed ? ` (${failed} Chicago)` : ""} did not read this Google profile ({rep.error}). The panel shows no number instead of an old one.
           </p>
         </div>
       </>
@@ -860,11 +860,6 @@ function ReviewsCard({ rep }: { rep: import("@/lib/reputation").ReputationSnapsh
     <>
       <h2>Google reviews{rep.title ? ` · ${rep.title}` : ""}</h2>
       <div className="card" title="Source: Google Business Profile, daily snapshot from the reputation collector.">
-        {rep.error && (
-          <p className="hint" style={{ color: "#FFD97C", marginBottom: 10 }}>
-            Latest collection{failed ? ` (${failed} Chicago)` : ""} failed: {rep.error}. The numbers below are from {collected} Chicago, not from today.
-          </p>
-        )}
         <div className="kpis" style={{ marginTop: 4 }}>
           <div>
             <div className="label">Average rating</div>
