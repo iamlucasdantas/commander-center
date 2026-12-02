@@ -135,13 +135,52 @@ function RefreshBtn() {
 }
 
 const NAV = [
-  { href: "/v2", label: "Cockpit", match: (p: string) => p === "/v2" },
-  { href: "/v2#accounts", label: "Accounts", match: (p: string) => p.startsWith("/v2/account") },
-  { href: "/v2/waiting", label: "Waiting for reply", match: (p: string) => p === "/v2/waiting", badge: true },
-  { href: "/v2/agency", label: "Agency business", match: (p: string) => p === "/v2/agency" },
-  { href: "/v2/social", label: "Social & sites", match: (p: string) => p === "/v2/social" },
-  { href: "/v2/log", label: "Log", match: (p: string) => p === "/v2/log" },
+  { href: "/v2", label: "Cockpit", short: "Cockpit", icon: "◉", mobile: true, match: (p: string) => p === "/v2" },
+  { href: "/v2/tasks", label: "Tasks", short: "Tasks", icon: "▶", mobile: true, match: (p: string) => p === "/v2/tasks" },
+  { href: "/v2/waiting", label: "Waiting for reply", short: "Waiting", icon: "✉", mobile: true, match: (p: string) => p === "/v2/waiting", badge: true },
+  { href: "/v2#accounts", label: "Accounts", short: "Accounts", icon: "▦", mobile: true, match: (p: string) => p.startsWith("/v2/account") },
+  { href: "/v2/agency", label: "Agency business", short: "Agency", icon: "$", mobile: false, match: (p: string) => p === "/v2/agency" },
+  { href: "/v2/social", label: "Social & sites", short: "Social", icon: "♯", mobile: false, match: (p: string) => p === "/v2/social" },
+  { href: "/v2/log", label: "Log", short: "Log", icon: "≡", mobile: false, match: (p: string) => p === "/v2/log" },
 ];
+
+/**
+ * Barra inferior no celular (repaginada responsiva, 2026-12-02): os 4
+ * destinos de uso diário ficam a um toque do polegar; o resto abre em
+ * "More". Some acima de 900px, onde a sidebar volta.
+ */
+function BottomNav({ pathname, waitingTotal }: { pathname: string; waitingTotal: number }) {
+  const [more, setMore] = useState(false);
+  const extra = NAV.filter((n) => !n.mobile);
+  const extraOn = extra.some((n) => n.match(pathname));
+  return (
+    <>
+      {more && (
+        <div className="v2-moresheet" role="dialog" aria-label="More pages">
+          {extra.map((n) => (
+            <Link key={n.label} href={n.href} className={`v2-navitem${n.match(pathname) ? " on" : ""}`} onClick={() => setMore(false)}>
+              {n.label}
+            </Link>
+          ))}
+          <Link href="/v1" className="v2-navitem" onClick={() => setMore(false)}>Previous version (v1)</Link>
+        </div>
+      )}
+      <nav className="v2-bottom" aria-label="Main">
+        {NAV.filter((n) => n.mobile).map((n) => (
+          <Link key={n.label} href={n.href} className={`v2-tab-b${n.match(pathname) ? " on" : ""}`} onClick={() => setMore(false)}>
+            <span className="ic" aria-hidden>{n.icon}</span>
+            {n.short}
+            {n.badge && waitingTotal > 0 ? <span className="v2-badge">{waitingTotal}</span> : null}
+          </Link>
+        ))}
+        <button type="button" className={`v2-tab-b${extraOn || more ? " on" : ""}`} onClick={() => setMore((v) => !v)} aria-expanded={more}>
+          <span className="ic" aria-hidden>⋯</span>
+          More
+        </button>
+      </nav>
+    </>
+  );
+}
 
 export default function Chrome({
   waitingTotal,
@@ -184,6 +223,7 @@ export default function Chrome({
         </div>
         <div className="v2-content">{children}</div>
       </div>
+      <BottomNav pathname={pathname} waitingTotal={waitingTotal} />
     </div>
   );
 }

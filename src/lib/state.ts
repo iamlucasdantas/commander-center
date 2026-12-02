@@ -74,6 +74,28 @@ export interface PanelTask {
   origin: "space-migration" | "panel" | "agent";
   /** Agente do OpenBot que criou a pendência, quando origin = "agent". */
   by?: string;
+  /** Botão "Start" (pedido do Lucas, 2026-12-02): último envio da tarefa ao Chief of Staff. */
+  start?: TaskStart;
+}
+
+/**
+ * "Start" de uma tarefa (pedido do Lucas, 2026-12-02): o clique manda
+ * a tarefa ao Chief of Staff (Mourinho) pelo webhook assinado da rotina
+ * dele no OpenBot. Ele monta o time de agentes e começa; se faltar algo
+ * que só o Lucas tem, entrevista o Lucas no chat. Aqui fica só o recibo
+ * do envio, sem segredo nenhum.
+ */
+export interface TaskStart {
+  /** ISO do clique. */
+  requestedAt: string;
+  /** "sent" = o OpenBot aceitou (202/200); "failed" = não aceitou. */
+  status: "sent" | "failed";
+  /** Status HTTP da resposta do OpenBot (0 quando não respondeu). */
+  httpStatus: number;
+  /** ID da entrega (o OpenBot descarta repetições do mesmo ID). */
+  deliveryId: string;
+  /** Motivo curto da falha, sem segredo. */
+  error?: string;
 }
 
 export type SuggestionStatus = "nova" | "aprovada" | "descartada" | "feita";

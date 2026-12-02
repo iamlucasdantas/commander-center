@@ -76,14 +76,14 @@ export default function AccountsTable({ rows, periodLabel }: { rows: AccountRow[
                   <b>{r.name}</b>
                   <span className="v2-seg">{r.segment}</span>
                 </td>
-                <td>
+                <td className="v2-td-status">
                   <span className="v2-status">
                     <span className="hdot" style={{ background: V2_HEALTH_COLOR[r.healthLevel] }} />
                     {r.healthLabel}
                   </span>
                   <span className="v2-reason">{r.healthReason}</span>
                 </td>
-                <td>
+                <td data-label={`Contacts · ${periodLabel}`}>
                   <span className="cellnum">{r.contacts}</span>
                   {r.contactsDelta !== null && (
                     <span className={r.contactsDelta > 0 ? "up" : r.contactsDelta < 0 ? "down" : "hint"} style={{ marginLeft: 8, fontSize: 12 }}>
@@ -91,7 +91,7 @@ export default function AccountsTable({ rows, periodLabel }: { rows: AccountRow[
                     </span>
                   )}
                 </td>
-                <td>
+                <td data-label="Waiting">
                   {r.waiting > 0 ? (
                     <span className={r.waitingOldestMin !== null && r.waitingOldestMin > 24 * 60 ? "down" : "warn"} style={{ fontWeight: 700 }}>
                       {r.waiting}
@@ -99,7 +99,7 @@ export default function AccountsTable({ rows, periodLabel }: { rows: AccountRow[
                     </span>
                   ) : 0}
                 </td>
-                <td>{r.idleValue > 0 ? money(r.idleValue) : "$0"}</td>
+                <td data-label="Idle $">{r.idleValue > 0 ? money(r.idleValue) : "$0"}</td>
               </tr>
             ))}
           </tbody>
