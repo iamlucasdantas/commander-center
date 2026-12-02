@@ -3,7 +3,7 @@ import { ACCOUNTS, notConnectedReason } from "@/lib/accounts";
 import { getPitToken, hasResolvedToken } from "@/lib/pit";
 import { SERVICE_CONFIG } from "@/lib/services";
 import { appendLog, effectivePriority, getState, makeLogEntry, makeSuggestion, makeTask, mutateState, stateConfigured, type PanelTask } from "@/lib/state";
-import { getAnalytics, ingestAnalytics } from "@/lib/analytics";
+import { getAnalytics, ingestAnalytics, type AnalyticsState } from "@/lib/analytics";
 import { fetchV2Account } from "@/lib/v2data";
 import { accountHealthV2, diagnosisFor, doNextFor } from "@/lib/v2insights";
 import { hlLink } from "@/lib/v2data";
@@ -287,7 +287,88 @@ const TOOLS: ToolDef[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "ingest_metrics",
+    description: "Save today's measured numbers (the Data Analyst calls this once a day). Per account: GA4 and/or Search Console snapshot (merged by block: sending only gsc keeps the last ga4). Agency-wide: Stripe snapshot (MRR per account in its own currency). Numbers must come from a real read of the source, never estimated; a source that failed is simply not sent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slug: { type: "string", description: "Account slug from panel_status. Required when ga4 or gsc is sent." },
+        collectedAt: { type: "string", description: "ISO date-time of the read" },
+        ga4: {
+          type: "object",
+          description: "Ga4Snapshot: sessions28, users28, views28, sessionsPrev28, usersPrev28, viewsPrev28 (numbers), byDay (28 numbers, oldest first), channels [{name, sessions}], properties (how many GA4 properties summed), hasData (false when GA4 answered with no rows)",
+        },
+        gsc: {
+          type: "object",
+          description: "GscSnapshot: clicks28, impressions28, ctr28 (0..1), position28 (numbers), topQueries [{query, clicks, impressions, position}], sites (how many domains summed)",
+        },
+        stripe: {
+          type: "object",
+          description: "StripeSnapshot without history: accounts [{key ('brasil'|'international'), name, accountId, currency, activeSubscriptions, trialingSubscriptions, pastDueSubscriptions, mrr, newSubscriptions30d, canceledSubscriptions30d}], error (optional). collectedAt comes from the top-level field.",
+        },
+      },
+      required: ["collectedAt"],
+      additionalProperties: false,
+    },
+  },
 ];
+
+function isNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+/** Rejects a block with a missing or non-numeric field: no number is guessed. */
+function missingNumbers(obj: Json, keys: string[]): string[] {
+  return keys.filter((k) => !isNum(obj[k]));
+}
+
+function ingestMetricsPayload(args: Json): { payload: Partial<AnalyticsState> } | { error: string } {
+  const collectedAt = str(args.collectedAt, 40);
+  if (!collectedAt || Number.isNaN(Date.parse(collectedAt))) return { error: "collectedAt must be an ISO date-time" };
+  const ga4 = args.ga4 as Json | undefined;
+  const gsc = args.gsc as Json | undefined;
+  const stripe = args.stripe as Json | undefined;
+  if (!ga4 && !gsc && !stripe) return { error: "send at least one of ga4, gsc or stripe" };
+  const payload: Partial<AnalyticsState> = {};
+  if (ga4 || gsc) {
+    const slug = str(args.slug, 80) ?? "";
+    if (!ACCOUNTS.some((x) => x.slug === slug)) return { error: "Unknown account slug" };
+    if (ga4) {
+      if (typeof ga4 !== "object") return { error: "ga4 must be an object" };
+      const miss = missingNumbers(ga4, ["sessions28", "users28", "views28", "sessionsPrev28", "usersPrev28", "viewsPrev28", "properties"]);
+      if (miss.length) return { error: `ga4 missing numbers: ${miss.join(", ")}` };
+      if (!Array.isArray(ga4.byDay) || !ga4.byDay.every(isNum)) return { error: "ga4.byDay must be an array of numbers" };
+      if (!Array.isArray(ga4.channels)) return { error: "ga4.channels must be an array" };
+      if (typeof ga4.hasData !== "boolean") return { error: "ga4.hasData must be true or false" };
+    }
+    if (gsc) {
+      if (typeof gsc !== "object") return { error: "gsc must be an object" };
+      const miss = missingNumbers(gsc, ["clicks28", "impressions28", "ctr28", "position28", "sites"]);
+      if (miss.length) return { error: `gsc missing numbers: ${miss.join(", ")}` };
+      if (!Array.isArray(gsc.topQueries)) return { error: "gsc.topQueries must be an array" };
+    }
+    payload.sites = {
+      [slug]: { collectedAt, ga4: ga4 as never, gsc: gsc as never },
+    };
+  }
+  if (stripe) {
+    if (typeof stripe !== "object" || !Array.isArray(stripe.accounts)) return { error: "stripe.accounts must be an array" };
+    for (const acc of stripe.accounts as Json[]) {
+      const miss = missingNumbers(acc ?? {}, ["activeSubscriptions", "trialingSubscriptions", "pastDueSubscriptions", "mrr", "newSubscriptions30d", "canceledSubscriptions30d"]);
+      if (miss.length || typeof acc?.key !== "string" || typeof acc?.currency !== "string") {
+        return { error: `stripe account ${String(acc?.key ?? "?")} incomplete: ${[...miss, ...(typeof acc?.currency !== "string" ? ["currency"] : [])].join(", ")}` };
+      }
+    }
+    payload.stripe = {
+      collectedAt,
+      accounts: stripe.accounts as never,
+      history: [],
+      error: str(stripe.error, 300),
+    };
+  }
+  return { payload };
+}
 
 function authorized(req: Request): "ok" | "unset" | "bad" {
   const key = process.env.PANEL_API_KEY;
@@ -1048,6 +1129,18 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       return saved.error
         ? { ok: true, recordedError: saved.error, failedAt: saved.failedAt ?? null, panelShows: "no data", lastGoodKeptForHistory: reputationHasNumbers(saved) ? saved.collectedAt : null, saved: reputationLine(saved) }
         : { ok: true, saved: reputationLine(saved), collectedAt: saved.collectedAt };
+    }
+    case "ingest_metrics": {
+      const built = ingestMetricsPayload(args);
+      if ("error" in built) return built;
+      const state = await ingestAnalytics(built.payload);
+      const slug = str(args.slug, 80);
+      const site = slug ? state.sites[slug] : undefined;
+      return {
+        ok: true,
+        site: site ? { slug, collectedAt: site.collectedAt, ga4: Boolean(site.ga4), gsc: Boolean(site.gsc) } : undefined,
+        stripe: built.payload.stripe && state.stripe ? { collectedAt: state.stripe.collectedAt, accounts: state.stripe.accounts.length, historyPoints: state.stripe.history.length } : undefined,
+      };
     }
     default:
       return { error: `Unknown tool ${name}` };
