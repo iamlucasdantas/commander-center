@@ -47,21 +47,26 @@ function clean(v: unknown, max: number): string {
   return v.replace(/[\x00-\x1f]/g, " ").trim().slice(0, max);
 }
 
-/** Aceita o corpo plano do webhook OU o formato customData da HighLevel. */
+/**
+ * Aceita o corpo plano do webhook OU o formato customData da HighLevel.
+ * Os campos do workflow "Pedido de serviço" podem vir com o prefixo
+ * pedido_ (pedido_tipo, pedido_subconta, pedido_email_usuario,
+ * pedido_link_nome, pedido_link_url): os dois nomes valem.
+ */
 export function parseIncoming(raw: unknown): { ok: true; req: IncomingRequest } | { ok: false; error: string } {
   if (!raw || typeof raw !== "object") return { ok: false, error: "JSON body required" };
   const o = raw as Record<string, unknown>;
   const src = (o.customData && typeof o.customData === "object" ? { ...o, ...(o.customData as object) } : o) as Record<string, unknown>;
-  const tipoRaw = clean(src.tipo, 20).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  const tipoRaw = clean(src.tipo ?? src.pedido_tipo, 20).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
   const tipo = (tipoRaw.startsWith("acess") ? "acesso" : tipoRaw.startsWith("paus") ? "pausar" : tipoRaw.startsWith("link") ? "link" : "") as RequestType | "";
   if (!tipo) return { ok: false, error: "tipo must be acesso, pausar or link" };
   const contact_id = clean(src.contact_id ?? src.contactId, 80);
   const solicitante_email = clean(src.solicitante_email ?? src.email, 200).toLowerCase();
   const solicitante_nome = clean(src.solicitante_nome ?? src.full_name ?? src.name, 200);
-  const subconta = clean(src.subconta ?? src.location ?? src.location_id, 300);
-  const email_usuario = clean(src.email_usuario, 200).toLowerCase() || undefined;
-  const link_nome = clean(src.link_nome, 120) || undefined;
-  const link_url = clean(src.link_url, 2000) || undefined;
+  const subconta = clean(src.subconta ?? src.pedido_subconta ?? src.location ?? src.location_id, 300);
+  const email_usuario = clean(src.email_usuario ?? src.pedido_email_usuario, 200).toLowerCase() || undefined;
+  const link_nome = clean(src.link_nome ?? src.pedido_link_nome, 120) || undefined;
+  const link_url = clean(src.link_url ?? src.pedido_link_url, 2000) || undefined;
   if (!contact_id) return { ok: false, error: "contact_id is required" };
   if (!solicitante_email || !solicitante_email.includes("@")) return { ok: false, error: "solicitante_email is required" };
   return { ok: true, req: { tipo, contact_id, solicitante_email, solicitante_nome, subconta, email_usuario, link_nome, link_url } };
