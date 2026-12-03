@@ -30,7 +30,15 @@ import {
 //   antigo.
 //   PATCH /api/requests { id, status, motivo? } -> controle manual do
 //   Lucas no painel (fechar, cancelar, reabrir). Reabrir ("novo")
-//   executa de novo.
+//   executa de novo e manda mensagem ao contato, então o PATCH exige
+//   (desde 2026-12-03, OK do Lucas) uma de duas coisas:
+//     - header x-request-key = env REQUEST_KEY (agentes e scripts); ou
+//     - ter chegado por um endereço protegido pelo SSO do Vercel
+//       (*-lucasdantasprojects.vercel.app, ou a lista da env
+//       PANEL_SSO_HOSTS). O Vercel só deixa a chamada chegar aqui
+//       depois do login, e roteia pelo Host, então o Host não dá
+//       para forjar. O domínio público commander-center-seven não
+//       tem SSO: por ele, sem chave, o PATCH devolve 401.
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
@@ -102,7 +110,29 @@ export async function GET(req: Request) {
   return NextResponse.json({ ok: true, requests: list, configured: true });
 }
 
+const SSO_HOST_SUFFIX = "-lucasdantasprojects.vercel.app";
+
+function ssoHost(req: Request): boolean {
+  let host = "";
+  try {
+    host = new URL(req.url).host.toLowerCase();
+  } catch {
+    return false;
+  }
+  const extra = (process.env.PANEL_SSO_HOSTS ?? "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return host.endsWith(SSO_HOST_SUFFIX) || extra.includes(host);
+}
+
 export async function PATCH(req: Request) {
+  if (!keyOk(req.headers.get("x-request-key")) && !ssoHost(req)) {
+    return err(
+      401,
+      "Changing a request needs the panel login: open the panel at https://commander-center-lucasdantasprojects.vercel.app, or ask an agent (update_request).",
+    );
+  }
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const id = typeof body?.id === "string" ? body.id : "";
   const status = body?.status as RequestStatus;
