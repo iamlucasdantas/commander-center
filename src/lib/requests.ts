@@ -441,40 +441,52 @@ export function replyFor(r: ServiceRequest): string {
  * fala com o cliente, nunca este servidor nem um agente. Sem a env,
  * não faz nada (e o painel ainda mostra tudo).
  */
-// Resposta ao cliente (ajuste de 2026-12-03, depois do primeiro teste real):
-// o caminho principal é mandar a mensagem DIRETO na conversa do contato
-// pela API da subconta da Comunidade (POST /conversations/messages, type
-// SMS = WhatsApp via Wazzy, o mesmo canal que o Tite usa). O workflow
-// "Pedido respondido" (Inbound Webhook) recebia o callback mas nunca
-// inscrevia o contato, e o cliente ficava sem resposta. O callback
-// continua só como reserva, quando o envio direto não é possível.
-async function sendDirect(r: ServiceRequest): Promise<boolean> {
+// Resposta ao cliente (ajuste 2 de 2026-12-03, depois do segundo teste):
+// a mensagem NÃO pode sair como mensagem manual pela API: o agente de
+// suporte da Comunidade dorme por 1 h quando recebe "mensagem manual"
+// (Timing & Pacing › Send bot to sleep › Manual Message), e o membro fica
+// sem IA. Mensagem de WORKFLOW não pausa o bot. Então o painel grava a
+// resposta no campo do contato pedido_resposta e inscreve o contato no
+// workflow "Pedido respondido" (ação SMS = WhatsApp via Wazzy com
+// {{contact.pedido_resposta}}). O callback Inbound Webhook fica como reserva.
+const REPLY_WORKFLOW_ID = process.env.REQUESTS_REPLY_WORKFLOW_ID || "a9cc5cf9-773e-4074-b6c8-3ed16c79e270";
+
+async function sendViaWorkflow(r: ServiceRequest): Promise<boolean> {
   if (!r.contactId) return false;
   const a = ACCOUNTS.find((x) => x.slug === requestsSlug());
   if (!a) return false;
   const pit = await getPitToken(a);
   if (!pit) return false;
+  const headers = {
+    Authorization: `Bearer ${pit}`,
+    Version: "2021-07-28",
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
   try {
-    const res = await fetch(`${HL_BASE}/conversations/messages`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${pit}`,
-        Version: "2021-07-28",
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ type: "SMS", contactId: r.contactId, message: replyFor(r) }),
+    const put = await fetch(`${HL_BASE}/contacts/${encodeURIComponent(r.contactId)}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ customFields: [{ key: "pedido_resposta", field_value: replyFor(r) }] }),
       cache: "no-store",
       signal: AbortSignal.timeout(20000),
     });
-    return res.ok;
+    if (!put.ok) return false;
+    const add = await fetch(`${HL_BASE}/contacts/${encodeURIComponent(r.contactId)}/workflow/${REPLY_WORKFLOW_ID}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+      cache: "no-store",
+      signal: AbortSignal.timeout(20000),
+    });
+    return add.ok;
   } catch {
     return false;
   }
 }
 
 export async function notifyHighLevel(r: ServiceRequest): Promise<boolean> {
-  if (await sendDirect(r)) return true;
+  if (await sendViaWorkflow(r)) return true;
   const url = process.env.REQUESTS_CALLBACK_URL;
   if (!url) return false;
   try {
