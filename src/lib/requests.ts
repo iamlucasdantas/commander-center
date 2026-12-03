@@ -17,6 +17,7 @@
 // Desenho completo: Shared/Central/PEDIDOS-SAAS.md.
 import { ACCOUNTS } from "./accounts";
 import { getAgencyAccessToken } from "./agency";
+import { getPitToken } from "./pit";
 import { appendLog, makeLogEntry, mutateState, stateConfigured } from "./state";
 
 const HL_BASE = "https://services.leadconnectorhq.com";
@@ -440,7 +441,40 @@ export function replyFor(r: ServiceRequest): string {
  * fala com o cliente, nunca este servidor nem um agente. Sem a env,
  * não faz nada (e o painel ainda mostra tudo).
  */
+// Resposta ao cliente (ajuste de 2026-12-03, depois do primeiro teste real):
+// o caminho principal é mandar a mensagem DIRETO na conversa do contato
+// pela API da subconta da Comunidade (POST /conversations/messages, type
+// SMS = WhatsApp via Wazzy, o mesmo canal que o Tite usa). O workflow
+// "Pedido respondido" (Inbound Webhook) recebia o callback mas nunca
+// inscrevia o contato, e o cliente ficava sem resposta. O callback
+// continua só como reserva, quando o envio direto não é possível.
+async function sendDirect(r: ServiceRequest): Promise<boolean> {
+  if (!r.contactId) return false;
+  const a = ACCOUNTS.find((x) => x.slug === requestsSlug());
+  if (!a) return false;
+  const pit = await getPitToken(a);
+  if (!pit) return false;
+  try {
+    const res = await fetch(`${HL_BASE}/conversations/messages`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${pit}`,
+        Version: "2021-07-28",
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ type: "SMS", contactId: r.contactId, message: replyFor(r) }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(20000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function notifyHighLevel(r: ServiceRequest): Promise<boolean> {
+  if (await sendDirect(r)) return true;
   const url = process.env.REQUESTS_CALLBACK_URL;
   if (!url) return false;
   try {
