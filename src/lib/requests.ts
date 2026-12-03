@@ -357,7 +357,7 @@ export async function executeRequest(r: ServiceRequest): Promise<ExecOutcome> {
   if (!url) return { status: "pendente", motivo: `URL do link inválida ou ausente: "${r.linkUrl ?? ""}"`, subcontas: ids };
   const title = (r.linkNome || "").trim();
   if (title.length < 2) return { status: "pendente", motivo: "Nome do link não informado", subcontas: ids };
-  const x = await agency("POST", "/custom-menus/", {
+  const linkBody = {
     title: title.slice(0, 60),
     url,
     icon: { name: "link", fontFamily: "fas" },
@@ -367,7 +367,11 @@ export async function executeRequest(r: ServiceRequest): Promise<ExecOutcome> {
     locations: ids,
     openMode: "iframe",
     userRole: "all",
-  });
+  };
+  // 03/12: "/custom-menus/" respondeu 404 com corpo vazio (Version 2021-07-28 e
+  // v3). A doc pública mostra o caminho SEM barra final; tenta os dois.
+  let x = await agency("POST", "/custom-menus", linkBody);
+  if (x.status === 404) x = await agency("POST", "/custom-menus/", linkBody);
   if (x.status < 200 || x.status >= 300) {
     return { status: "falhou", motivo: `Criar link respondeu ${x.status}: ${short(x.data)}`, hlStatus: x.status, subcontas: ids };
   }
