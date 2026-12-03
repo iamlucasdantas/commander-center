@@ -367,6 +367,9 @@ export async function executeRequest(r: ServiceRequest): Promise<ExecOutcome> {
     locations: ids,
     openMode: "iframe",
     userRole: "all",
+    // 03/12: a API exige os dois booleanos (422 sem eles)
+    allowCamera: false,
+    allowMicrophone: false,
   };
   // 03/12: "/custom-menus/" respondeu 404 com corpo vazio (Version 2021-07-28 e
   // v3). A doc pública mostra o caminho SEM barra final; tenta os dois.
