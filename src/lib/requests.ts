@@ -106,7 +106,9 @@ interface HLResult {
 async function agency(method: string, path: string, body?: unknown): Promise<HLResult> {
   const tok = await getAgencyAccessToken();
   if (!tok.ok) return { status: tok.reason === "not_connected" ? 409 : 502, data: { error: `agency ${tok.reason}` } };
-  const version = path.startsWith("/saas/") ? "v3" : "2021-07-28";
+  // /custom-menus também exige Version v3 (teste de 03/12: com 2021-07-28 a API
+  // respondeu 404 e o pedido de link caiu em "falhou").
+  const version = path.startsWith("/saas/") || path.startsWith("/custom-menus") ? "v3" : "2021-07-28";
   const init: RequestInit = {
     method,
     headers: {
