@@ -367,6 +367,11 @@ export async function executeRequest(r: ServiceRequest): Promise<ExecOutcome> {
     locations: ids,
     openMode: "iframe",
     userRole: "all",
+    // 03/12: a API exige estes dois booleanos (422 "allowCamera must be a
+    // boolean", "allowMicrophone must be a boolean"). O link não usa câmera
+    // nem microfone.
+    allowCamera: false,
+    allowMicrophone: false,
   };
   // 03/12: "/custom-menus/" respondeu 404 com corpo vazio (Version 2021-07-28 e
   // v3). A doc pública mostra o caminho SEM barra final; tenta os dois.
