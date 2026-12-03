@@ -4,6 +4,7 @@ import { getPitToken, hasResolvedToken } from "@/lib/pit";
 import { SERVICE_CONFIG } from "@/lib/services";
 import { appendLog, effectivePriority, getState, makeLogEntry, makeSuggestion, makeTask, mutateState, stateConfigured, type PanelTask } from "@/lib/state";
 import { getAnalytics, ingestAnalytics } from "@/lib/analytics";
+import { applyOutcome, executeRequest, notifyHighLevel, REQUEST_STATUSES, requestsSlug, type RequestStatus, type ServiceRequest } from "@/lib/requests";
 import { fetchV2Account } from "@/lib/v2data";
 import { accountHealthV2, diagnosisFor, doNextFor } from "@/lib/v2insights";
 import { hlLink } from "@/lib/v2data";
@@ -268,6 +269,37 @@ const TOOLS: ToolDef[] = [
         limit: { type: "integer", minimum: 1, maximum: 100, description: "Default 30" },
       },
       required: ["slug"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_requests",
+    description: "List the SaaS requests members sent through the Comunidade Conversation AI (acesso = give a user access to a subaccount, pausar = pause a subaccount, link = create a custom menu link). The panel executes them automatically through the agency API; this lists what is left: status pendente (the code could not decide: requester is not a user of that subaccount, subaccount name ambiguous, missing data) and falhou (HighLevel answered an error). Each item carries motivo (why) and hlStatus. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["novo", "feito", "falhou", "pendente", "cancelado", "open", "all"], description: "Default open (= pendente + falhou + novo)" },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Default 30" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_request",
+    description: "Close or retry one SaaS request. status feito = you solved it by hand (say how in note); cancelado = should not be done (say why in note); pendente = still needs Lucas (create a P2 task with create_task and put the task title in note); novo = execute again through the agency API (use after fixing the data with subconta, email_usuario, link_nome or link_url). The customer is answered by HighLevel through the callback; never message the customer yourself.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        status: { type: "string", enum: ["novo", "feito", "falhou", "pendente", "cancelado"] },
+        note: { type: "string", description: "What you did or why, 1-2 lines" },
+        by: { type: "string", description: "Your agent name" },
+        subconta: { type: "string", description: "Corrected subaccount id or exact name (only with status novo)" },
+        email_usuario: { type: "string", description: "Corrected user email (acesso, only with status novo)" },
+        link_nome: { type: "string", description: "Corrected link title (link, only with status novo)" },
+        link_url: { type: "string", description: "Corrected link URL (link, only with status novo)" },
+      },
+      required: ["id", "status", "by"],
       additionalProperties: false,
     },
   },
@@ -1036,6 +1068,63 @@ async function callTool(name: string, args: Json): Promise<unknown> {
         .sort((x, y) => (x.createdAt < y.createdAt ? 1 : -1))
         .slice(0, limit);
       return { configured: true, slug, name: a.name, suggestions };
+    }
+    case "list_requests": {
+      if (!stateConfigured()) return { configured: false, requests: [] };
+      const s = await getState(0);
+      const status = str(args.status, 12) ?? "open";
+      const limit = clampNum(args.limit, 30, 1, 100);
+      const requests = s.requests
+        .filter((x) => x.slug === requestsSlug())
+        .filter((x) => (status === "all" ? true : status === "open" ? x.status === "pendente" || x.status === "falhou" || x.status === "novo" : x.status === status))
+        .sort((x, y) => (x.createdAt < y.createdAt ? 1 : -1))
+        .slice(0, limit);
+      return { configured: true, requests };
+    }
+    case "update_request": {
+      const id = str(args.id, 80) ?? "";
+      const status = str(args.status, 12) as RequestStatus | undefined;
+      const by = str(args.by, 60) ?? "Agente";
+      const note = str(args.note, 1000);
+      if (!id || !status || !REQUEST_STATUSES.includes(status)) return { error: "id and a valid status are required" };
+      if (!stateConfigured()) return { error: "Internal storage is not configured" };
+      const fix = {
+        subconta: str(args.subconta, 300),
+        emailUsuario: str(args.email_usuario, 200)?.toLowerCase(),
+        linkNome: str(args.link_nome, 120),
+        linkUrl: str(args.link_url, 2000),
+      };
+      let updated: ServiceRequest | null = null;
+      await mutateState((s) => {
+        const x = s.requests.find((v) => v.id === id);
+        if (!x) return;
+        if (status === "novo") {
+          if (fix.subconta) { x.subconta = fix.subconta; x.subcontas = []; }
+          if (fix.emailUsuario) x.emailUsuario = fix.emailUsuario;
+          if (fix.linkNome) x.linkNome = fix.linkNome;
+          if (fix.linkUrl) x.linkUrl = fix.linkUrl;
+        }
+        x.status = status;
+        if (note) x.motivo = note;
+        x.by = by;
+        x.updatedAt = new Date().toISOString();
+        updated = { ...x };
+      });
+      if (!updated) return { error: "Request not found" };
+      let final: ServiceRequest = updated;
+      if (status === "novo") {
+        const out = await executeRequest(final);
+        final = (await applyOutcome(id, out, by)) ?? final;
+      }
+      const notified = status === "novo" || status === "feito" || status === "cancelado" ? await notifyHighLevel(final) : false;
+      if (status !== "novo") {
+        await appendLog(makeLogEntry({
+          slug: requestsSlug(), account: ACCOUNTS.find((a) => a.slug === requestsSlug())?.name ?? requestsSlug(),
+          action: "agent", by, kind: "log", status: status === "feito" ? "completed" : "pending",
+          title: `Pedido SaaS ${final.tipo} de ${final.solicitanteEmail}: ${status}`.slice(0, 300), detail: note,
+        }));
+      }
+      return { ok: true, request: final, notified };
     }
     case "ingest_reputation": {
       const slug = str(args.slug, 80) ?? "";

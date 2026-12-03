@@ -27,6 +27,7 @@
 // 15 segundos para não martelar a store a cada coleta.
 
 import { get, put } from "@vercel/blob";
+import { normalizeRequest, type ServiceRequest } from "./requests-types";
 
 export interface DndRecord {
   id: string;
@@ -133,6 +134,8 @@ export interface PanelState {
   tasks: PanelTask[];
   /** Sugestões dos agentes por cliente, da mais antiga à mais nova (a exibição inverte). */
   suggestions: AgentSuggestion[];
+  /** Pedidos SaaS da Comunidade (acesso, pausar, link), do mais antigo ao mais novo (a exibição inverte). */
+  requests: ServiceRequest[];
   /** ISO da migração inicial das pendências (lida da central, vazia, em 2026-11-22). */
   tasksSeededAt?: string;
   /** Nonce da última escrita, gravado no documento pela writeRemote e
@@ -146,9 +149,10 @@ export interface PanelState {
 const PANEL_STATE_PATH = "panel-state.json";
 const LOG_CAP = 2000;
 const SUGGESTION_CAP = 1000;
+const REQUEST_CAP = 1000;
 
 function emptyState(): PanelState {
-  return { verified: {}, dndApplied: {}, log: [], tasks: [], suggestions: [] };
+  return { verified: {}, dndApplied: {}, log: [], tasks: [], suggestions: [], requests: [] };
 }
 
 function normalizeSuggestion(raw: unknown): AgentSuggestion | null {
@@ -233,6 +237,9 @@ function normalize(raw: unknown): PanelState {
     if (Array.isArray(o.suggestions)) {
       s.suggestions = o.suggestions.map(normalizeSuggestion).filter((x): x is AgentSuggestion => x !== null);
     }
+    if (Array.isArray(o.requests)) {
+      s.requests = o.requests.map(normalizeRequest).filter((x): x is ServiceRequest => x !== null);
+    }
     if (typeof o.tasksSeededAt === "string") s.tasksSeededAt = o.tasksSeededAt;
     if (typeof o._nonce === "string") s._nonce = o._nonce;
   }
@@ -309,6 +316,7 @@ export async function mutateState(fn: (s: PanelState) => void): Promise<PanelSta
     fn(working);
     if (working.log.length > LOG_CAP) working.log = working.log.slice(-LOG_CAP);
     if (working.suggestions.length > SUGGESTION_CAP) working.suggestions = working.suggestions.slice(-SUGGESTION_CAP);
+    if (working.requests.length > REQUEST_CAP) working.requests = working.requests.slice(-REQUEST_CAP);
     const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     await writeRemote(working, nonce);
     const back = await readRemote();
