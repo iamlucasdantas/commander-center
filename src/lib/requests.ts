@@ -331,7 +331,7 @@ export async function executeRequest(r: ServiceRequest): Promise<ExecOutcome> {
       };
     }
     const nm = nameFromEmail(email);
-    const x = await agency("POST", "/users", {
+    const x = await agency("POST", "/users/", {
       companyId: cid,
       email,
       password: strongPassword(),
@@ -357,7 +357,7 @@ export async function executeRequest(r: ServiceRequest): Promise<ExecOutcome> {
   if (!url) return { status: "pendente", motivo: `URL do link inválida ou ausente: "${r.linkUrl ?? ""}"`, subcontas: ids };
   const title = (r.linkNome || "").trim();
   if (title.length < 2) return { status: "pendente", motivo: "Nome do link não informado", subcontas: ids };
-  const x = await agency("POST", "/custom-menus", {
+  const x = await agency("POST", "/custom-menus/", {
     title: title.slice(0, 60),
     url,
     icon: { name: "link", fontFamily: "fas" },
