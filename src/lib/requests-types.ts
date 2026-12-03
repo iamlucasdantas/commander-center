@@ -1,0 +1,84 @@
+// Tipos e normalização dos Pedidos SaaS, separados de requests.ts para
+// state.ts poder importá-los sem ciclo (requests.ts importa state.ts).
+
+export type RequestType = "acesso" | "pausar" | "link";
+export type RequestStatus = "novo" | "feito" | "falhou" | "pendente" | "cancelado";
+
+export const REQUEST_TYPES: RequestType[] = ["acesso", "pausar", "link"];
+export const REQUEST_STATUSES: RequestStatus[] = ["novo", "feito", "falhou", "pendente", "cancelado"];
+
+export interface ServiceRequest {
+  id: string;
+  tipo: RequestType;
+  status: RequestStatus;
+  /** Slug do painel da conta de onde veio o pedido (a Comunidade). */
+  slug: string;
+  /** Contato da HighLevel que pediu (para a resposta voltar na mesma conversa). */
+  contactId: string;
+  solicitanteEmail: string;
+  solicitanteNome: string;
+  /** O que o cliente escreveu como subconta (ID ou nome), como chegou. */
+  subconta: string;
+  /** IDs resolvidos e conferidos como do solicitante. */
+  subcontas: string[];
+  emailUsuario?: string;
+  linkNome?: string;
+  linkUrl?: string;
+  /** Texto humano do resultado (vai na resposta ao cliente). */
+  resultado?: string;
+  /** Motivo técnico do falhou/pendente, sem segredo. */
+  motivo?: string;
+  hlStatus?: number;
+  /** Quem fechou (agente ou "painel"). */
+  by?: string;
+  tentativas: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const REQUEST_LABEL: Record<RequestType, string> = {
+  acesso: "Acesso a usuário",
+  pausar: "Pausar conta",
+  link: "Link personalizado",
+};
+
+export const LOCATION_ID_RE = /^[A-Za-z0-9]{12,40}$/;
+
+export function requestsConfigured(): boolean {
+  return Boolean(process.env.REQUEST_KEY);
+}
+
+/** Slug da conta de onde os pedidos chegam (a Comunidade, por padrão). */
+export function requestsSlug(): string {
+  return process.env.REQUESTS_SLUG || "comunidade-magnetic-flows";
+}
+
+export function normalizeRequest(raw: unknown): ServiceRequest | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<ServiceRequest>;
+  if (typeof r.id !== "string" || !REQUEST_TYPES.includes(r.tipo as RequestType)) return null;
+  const createdAt = typeof r.createdAt === "string" ? r.createdAt : new Date(0).toISOString();
+  const s = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+  const opt = (v: unknown, max: number) => (typeof v === "string" && v ? v.slice(0, max) : undefined);
+  return {
+    id: r.id,
+    tipo: r.tipo as RequestType,
+    status: REQUEST_STATUSES.includes(r.status as RequestStatus) ? (r.status as RequestStatus) : "novo",
+    slug: s(r.slug, 80),
+    contactId: s(r.contactId, 80),
+    solicitanteEmail: s(r.solicitanteEmail, 200),
+    solicitanteNome: s(r.solicitanteNome, 200),
+    subconta: s(r.subconta, 300),
+    subcontas: Array.isArray(r.subcontas) ? r.subcontas.filter((x): x is string => typeof x === "string").slice(0, 20) : [],
+    emailUsuario: opt(r.emailUsuario, 200),
+    linkNome: opt(r.linkNome, 120),
+    linkUrl: opt(r.linkUrl, 2000),
+    resultado: opt(r.resultado, 1000),
+    motivo: opt(r.motivo, 1000),
+    hlStatus: typeof r.hlStatus === "number" ? r.hlStatus : undefined,
+    by: opt(r.by, 60),
+    tentativas: typeof r.tentativas === "number" ? r.tentativas : 0,
+    createdAt,
+    updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : createdAt,
+  };
+}

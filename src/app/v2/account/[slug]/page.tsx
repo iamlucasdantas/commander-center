@@ -16,6 +16,8 @@ import { groupLogEntries } from "@/lib/v2log";
 import LeadList from "@/components/LeadList";
 import GroupedLog from "@/components/v2/GroupedLog";
 import SuggestionsSection from "@/components/SuggestionsSection";
+import RequestsSection from "@/components/RequestsSection";
+import { requestsSlug } from "@/lib/requests";
 import { Delta, Pie, PIE_COLORS, Spark, TZ } from "@/components/viz";
 
 export const dynamic = "force-dynamic";
@@ -155,6 +157,11 @@ export default async function V2AccountPage({
   const suggestions = stateConfigured()
     ? (await getState(0)).suggestions.filter((e) => e.slug === slug)
     : [];
+  // Pedidos SaaS (2026-12-03): só na conta de onde os pedidos chegam
+  // (a Comunidade), logo abaixo das sugestões.
+  const requests = slug === requestsSlug() && stateConfigured()
+    ? (await getState(0)).requests.filter((e) => e.slug === slug)
+    : null;
 
   return (
     <div>
@@ -186,6 +193,7 @@ export default async function V2AccountPage({
       </div>
 
       <SuggestionsSection initial={suggestions} />
+      {requests && <RequestsSection initial={requests} />}
 
       <nav className="v2-tabs" aria-label="Account sections">
         {TABS.map((t) => (
