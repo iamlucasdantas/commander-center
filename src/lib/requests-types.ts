@@ -36,6 +36,9 @@ export interface ServiceRequest {
   /** Quem fechou (agente ou "painel"). */
   by?: string;
   tentativas: number;
+  /** Último aviso enviado ao cliente: chave status + texto (ver notifyHighLevel). */
+  avisado?: string;
+  avisadoEm?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -86,6 +89,8 @@ export function normalizeRequest(raw: unknown): ServiceRequest | null {
     hlStatus: typeof r.hlStatus === "number" ? r.hlStatus : undefined,
     by: opt(r.by, 60),
     tentativas: typeof r.tentativas === "number" ? r.tentativas : 0,
+    avisado: opt(r.avisado, 80),
+    avisadoEm: opt(r.avisadoEm, 40),
     createdAt,
     updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : createdAt,
   };

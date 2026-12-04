@@ -15,6 +15,7 @@
 // motivo, para o agente ou o Lucas decidirem.
 //
 // Desenho completo: Shared/Central/PEDIDOS-SAAS.md.
+import { createHash } from "crypto";
 import { ACCOUNTS } from "./accounts";
 import { getAgencyAccessToken } from "./agency";
 import { getPitToken } from "./pit";
@@ -682,8 +683,54 @@ export function shouldNotify(r: Pick<ServiceRequest, "tipo" | "status">): boolea
   return r.tipo !== "stevo" || r.status === "feito";
 }
 
+/** Chave do aviso: mesmo status + mesmo texto = mesma mensagem ao cliente. */
+export function noticeKey(r: ServiceRequest): string {
+  return `${r.status}:${createHash("sha256").update(replyFor(r)).digest("hex").slice(0, 16)}`;
+}
+
+// UM AVISO POR RESULTADO (2026-12-04): o pedido do Kauan foi fechado duas
+// vezes em 15 s (reexecução + fechamento manual) e o cliente recebeu a
+// mesma mensagem duas vezes. Agora o pedido guarda a chave do último aviso
+// (avisado) e um novo aviso só sai se o status ou o texto mudar. Se o
+// envio falhar, a chave é liberada para a próxima tentativa.
+async function claimNotice(id: string, key: string): Promise<"claimed" | "duplicate" | "unknown"> {
+  if (!stateConfigured()) return "unknown";
+  let out: "claimed" | "duplicate" | "unknown" = "unknown";
+  try {
+    await mutateState((s) => {
+      const x = s.requests.find((v) => v.id === id);
+      if (!x) return;
+      if (x.avisado === key) { out = "duplicate"; return; }
+      x.avisado = key;
+      x.avisadoEm = new Date().toISOString();
+      out = "claimed";
+    });
+  } catch {
+    out = "unknown"; // armazenamento sem resposta: avisa mesmo assim (silêncio é pior)
+  }
+  return out;
+}
+
+async function releaseNotice(id: string, key: string): Promise<void> {
+  try {
+    await mutateState((s) => {
+      const x = s.requests.find((v) => v.id === id);
+      if (x && x.avisado === key) { x.avisado = undefined; x.avisadoEm = undefined; }
+    });
+  } catch { /* fica marcado; no pior caso um aviso a menos, nunca dois */ }
+}
+
 export async function notifyHighLevel(r: ServiceRequest): Promise<boolean> {
   if (!shouldNotify(r)) return false;
+  const key = noticeKey(r);
+  const claim = await claimNotice(r.id, key);
+  if (claim === "duplicate") return false;
+  const sent = await deliverNotice(r);
+  if (!sent && claim === "claimed") await releaseNotice(r.id, key);
+  return sent;
+}
+
+async function deliverNotice(r: ServiceRequest): Promise<boolean> {
   if (await sendViaWorkflow(r)) return true;
   const url = process.env.REQUESTS_CALLBACK_URL;
   if (!url) return false;
