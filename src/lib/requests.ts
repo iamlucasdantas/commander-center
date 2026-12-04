@@ -631,8 +631,8 @@ export function replyFor(r: ServiceRequest): string {
 // sem IA. Mensagem de WORKFLOW não pausa o bot. Então o painel grava a
 // resposta no campo do contato pedido_resposta e inscreve o contato no
 // workflow "Pedido respondido" (ação WhatsApp nativa da HighLevel com
-// {{contact.pedido_resposta}}; desde 2026-12-04, regra 27: nunca ação SMS).
-// O callback Inbound Webhook fica como reserva.
+// {{contact.pedido_resposta}}; desde 2026-12-04, regra 27: nunca ação SMS,
+// que sai como torpedo). O callback Inbound Webhook fica como reserva.
 const REPLY_WORKFLOW_ID = process.env.REQUESTS_REPLY_WORKFLOW_ID || "a9cc5cf9-773e-4074-b6c8-3ed16c79e270";
 
 async function sendViaWorkflow(r: ServiceRequest): Promise<boolean> {

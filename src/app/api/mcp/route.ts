@@ -36,6 +36,18 @@ const PROTOCOL = "2025-03-26";
 
 type Json = Record<string, unknown>;
 
+// Regra 27 (Lucas, 2026-12-04): toda mensagem a membro da Comunidade sai
+// SOMENTE pelo WhatsApp nativo da HighLevel na subconta da Comunidade.
+// type "SMS" lá vira torpedo (aconteceu com o Kauan em 04/12 06:32), então
+// é recusado aqui, no send_message e no hl_request POST /conversations/messages.
+const RULE27_SLUGS = new Set(["comunidade-magnetic-flows"]);
+
+function rule27Block(slug: string, type: string): string | null {
+  if (!RULE27_SLUGS.has(slug)) return null;
+  if (type.trim().toUpperCase() !== "SMS") return null;
+  return "Rule 27: on comunidade-magnetic-flows messages go out only on the native WhatsApp channel. Use type WhatsApp, never SMS. If WhatsApp is not possible, do not send: open a P1 task.";
+}
+
 interface ToolDef {
   name: string;
   description: string;
@@ -106,14 +118,14 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "send_message",
-    description: "SEND a message in an account's HighLevel subaccount. This is THE way to message a person. Two modes: (1) REPLY: pass conversation_id from list_conversations (read it first with conversation_messages); the contact is resolved on the server. (2) FIRST MESSAGE to a contact with no conversation yet: omit conversation_id and pass contact_id from list_contacts (search by phone or name); a new conversation is created. type must match the channel: SMS for WhatsApp (Wazzy) and SMS, IG for Instagram DM and Instagram comments, FB for Facebook Messenger and Facebook comments, Email for email (subject required), Live_Chat for live chat. The message goes out on the subaccount's own channel. Returns the HighLevel message id as proof.",
+    description: "SEND a message in an account's HighLevel subaccount. This is THE way to message a person. Two modes: (1) REPLY: pass conversation_id from list_conversations (read it first with conversation_messages); the contact is resolved on the server. (2) FIRST MESSAGE to a contact with no conversation yet: omit conversation_id and pass contact_id from list_contacts (search by phone or name); a new conversation is created. type must match the channel: WhatsApp for the native HighLevel WhatsApp channel (the Comunidade support number), SMS for SMS and for WhatsApp through Wazzy on accounts that use Wazzy, IG for Instagram DM and Instagram comments, FB for Facebook Messenger and Facebook comments, Email for email (subject required), Live_Chat for live chat. The message goes out on the subaccount's own channel. Rule 27: on comunidade-magnetic-flows, SMS is refused (it goes out as a text message, not WhatsApp); use WhatsApp. Returns the HighLevel message id as proof.",
     inputSchema: {
       type: "object",
       properties: {
         slug: { type: "string", description: "Account slug from panel_status" },
         conversation_id: { type: "string", description: "Conversation id from list_conversations, for a REPLY inside an existing conversation. Omit it to send a FIRST message to a contact: a new conversation is created, and contact_id is then required." },
         contact_id: { type: "string", description: "Contact id from list_contacts (search by phone or name). Required when conversation_id is omitted (first message). In reply mode it is normally omitted: the tool resolves the conversation's contact on the server." },
-        type: { type: "string", enum: ["SMS", "IG", "FB", "Email", "Live_Chat"], description: "Channel type. SMS sends through the account's WhatsApp provider (Wazzy) in this subaccount." },
+        type: { type: "string", enum: ["WhatsApp", "SMS", "IG", "FB", "Email", "Live_Chat"], description: "Channel type. WhatsApp = native HighLevel WhatsApp (required on comunidade-magnetic-flows). SMS = SMS, or WhatsApp through Wazzy on accounts that use Wazzy; refused on comunidade-magnetic-flows." },
         message: { type: "string", description: "The message text" },
         subject: { type: "string", description: "Email subject, required when type is Email" },
         html: { type: "string", description: "Optional email HTML body when type is Email" },
@@ -804,9 +816,11 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       if ("error" in g) return g.error;
       const conversationId = str(args.conversation_id, 80) ?? "";
       const type = str(args.type, 20) ?? "";
-      if (!["SMS", "IG", "FB", "Email", "Live_Chat"].includes(type)) {
-        return { error: "type must be one of SMS, IG, FB, Email, Live_Chat" };
+      if (!["WhatsApp", "SMS", "IG", "FB", "Email", "Live_Chat"].includes(type)) {
+        return { error: "type must be one of WhatsApp, SMS, IG, FB, Email, Live_Chat" };
       }
+      const blocked = rule27Block(g.a.slug, type);
+      if (blocked) return { error: blocked };
       const message = str(args.message, 4000) ?? "";
       if (!message) return { error: "message is required" };
       const subject = str(args.subject, 300);
@@ -866,6 +880,11 @@ async function callTool(name: string, args: Json): Promise<unknown> {
         return { error: "path must be an API path starting with / (no spaces, no ..)" };
       }
       const body = args.body !== undefined ? args.body : undefined;
+      if (method === "POST" && /^\/conversations\/messages\/?(\?|$)/i.test(path)) {
+        const t = body && typeof body === "object" ? (body as Record<string, unknown>).type : undefined;
+        const blocked = rule27Block(g.a.slug, typeof t === "string" ? t : "");
+        if (blocked) return { error: blocked };
+      }
       const { status, data } = await hlAgentCall(method, path, g.pit, body);
       let serialized = "";
       try {
