@@ -3,7 +3,8 @@ import { ACCOUNTS, notConnectedReason } from "@/lib/accounts";
 import { getPitToken, hasResolvedToken } from "@/lib/pit";
 import { SERVICE_CONFIG } from "@/lib/services";
 import { appendLog, effectivePriority, getState, makeLogEntry, makeSuggestion, makeTask, mutateState, stateConfigured, type PanelTask } from "@/lib/state";
-import { getAnalytics, ingestAnalytics } from "@/lib/analytics";
+import { ga4Usable, getAnalytics, ingestAnalytics, parseAgentGa4 } from "@/lib/analytics";
+import { SITE_SOURCES } from "@/lib/accounts";
 import { applyOutcome, executeRequest, notifyHighLevel, REQUEST_STATUSES, requestsSlug, STEVO_DONE_TEXT, type RequestStatus, type ServiceRequest } from "@/lib/requests";
 import { fetchV2Account } from "@/lib/v2data";
 import { accountHealthV2, diagnosisFor, doNextFor } from "@/lib/v2insights";
@@ -316,6 +317,24 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "ingest_metrics",
+    description: "Save today's GA4 numbers for one account's website (the data collector, Wenger, calls this once a day per account). GA4 now comes ONLY from this tool; the external collector's GA4 is ignored. Read every property listed for the slug (sum them) with the Google Analytics connection that can read them, last 28 days and the 28 days before. Never estimate: if a property cannot be read, do not call this tool for that account (the panel shows no data).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slug: { type: "string", description: "Account slug" },
+        collectedAt: { type: "string", description: "ISO time of the reading" },
+        ga4: {
+          type: "object",
+          description: "sessions28, users28, views28, sessionsPrev28, usersPrev28, viewsPrev28 (integers), byDay (28 integers, sessions per day, oldest first), channels [{name, sessions}] (sessionDefaultChannelGroup), properties (how many GA4 properties were summed; must match the panel's list), hasData (false only when the properties answered with no rows)",
+        },
+        by: { type: "string", description: "Your agent name" },
+      },
+      required: ["slug", "collectedAt", "ga4", "by"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "ingest_reputation",
     description: "Save today's Google Business Profile snapshot for one account (the reputation collector calls this once a day per account). Numbers must come from the Google Business Profile API, never estimated.",
     inputSchema: {
@@ -332,6 +351,27 @@ const TOOLS: ToolDef[] = [
     },
   },
 ];
+
+function ga4NoDataReason(slug: string, g: import("@/lib/analytics").Ga4Snapshot | undefined): string {
+  if (!(SITE_SOURCES[slug]?.ga4?.length)) return "no data: no GA4 property is mapped for this site";
+  if (!g) return "no data: no GA4 reading yet";
+  if (g.properties === 0) return "no data: the GA4 reading covered 0 properties";
+  return "no data: the last GA4 reading returned no rows (not a real zero; the reading is being fixed)";
+}
+
+/** Bloco "website" do account_summary: GA4 sem dado nunca vira 0. */
+function websiteView(slug: string, snap: import("@/lib/analytics").SiteSnapshot | undefined) {
+  if (!snap) return null;
+  return {
+    collectedAt: snap.collectedAt,
+    ga4: ga4Usable(snap.ga4)
+      ? { sessions28: snap.ga4.sessions28, sessionsPrev28: snap.ga4.sessionsPrev28, users28: snap.ga4.users28 }
+      : { noData: ga4NoDataReason(slug, snap.ga4) },
+    gsc: snap.gsc
+      ? { clicks28: snap.gsc.clicks28, impressions28: snap.gsc.impressions28, position28: snap.gsc.position28, topQueries: snap.gsc.topQueries.slice(0, 10) }
+      : null,
+  };
+}
 
 function authorized(req: Request): "ok" | "unset" | "bad" {
   const key = process.env.PANEL_API_KEY;
@@ -669,7 +709,7 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       const snap = analytics.sites[slug];
       const rep = analytics.reputation?.[slug];
       if (a.sourceStatus !== "hl-location" || !(await hasResolvedToken(a))) {
-        return { slug, name: a.name, status: notConnectedReason(a), googleReviews: repView(rep), website: snap ?? null };
+        return { slug, name: a.name, status: notConnectedReason(a), googleReviews: repView(rep), website: websiteView(slug, snap) };
       }
       const d = await fetchV2Account(a);
       if (!d) return { slug, name: a.name, status: "collection failed just now", googleReviews: repView(rep) };
@@ -686,7 +726,7 @@ async function callTool(name: string, args: Json): Promise<unknown> {
         waiting: { count: d.waitingCount, oldestMinutes: d.waitingOldestMin, items: d.waiting.slice(0, 10) },
         pipeline: { open: d.opportunitiesOpen, openValue: d.opportunitiesValue, idleCount: d.idleCount, idleValue: d.idleValue, won30Count: d.won30Count, won30Value: d.won30Value },
         doNext: next,
-        website: snap ? { collectedAt: snap.collectedAt, ga4: snap.ga4 ? { sessions28: snap.ga4.sessions28, sessionsPrev28: snap.ga4.sessionsPrev28, users28: snap.ga4.users28 } : null, gsc: snap.gsc ? { clicks28: snap.gsc.clicks28, impressions28: snap.gsc.impressions28, position28: snap.gsc.position28, topQueries: snap.gsc.topQueries.slice(0, 10) } : null } : null,
+        website: websiteView(slug, snap),
         googleReviews: repView(rep),
         pendencies: SERVICE_CONFIG[slug]?.pendencies ?? [],
         fetchedAt: new Date(d.fetchedAt).toISOString(),
@@ -1145,6 +1185,27 @@ async function callTool(name: string, args: Json): Promise<unknown> {
         }));
       }
       return { ok: true, request: final, notified };
+    }
+    case "ingest_metrics": {
+      const slug = str(args.slug, 80) ?? "";
+      const a = ACCOUNTS.find((x) => x.slug === slug);
+      if (!a) return { error: "Unknown account slug" };
+      const expected = SITE_SOURCES[slug]?.ga4 ?? [];
+      if (!expected.length) return { error: "This account has no GA4 property in the panel" };
+      const collectedAt = str(args.collectedAt, 40) ?? "";
+      if (!collectedAt || Number.isNaN(Date.parse(collectedAt))) return { error: "collectedAt must be an ISO date-time" };
+      const ga4 = parseAgentGa4(args.ga4);
+      if (!ga4) return { error: "ga4 rejected: sessions28, users28, sessionsPrev28, usersPrev28 (>= 0) and properties (>= 1) are required" };
+      if (ga4.properties !== expected.length) {
+        return { error: `ga4 rejected: this account has ${expected.length} GA4 properties (${expected.join(", ")}); you summed ${ga4.properties}. Read all of them or send nothing.` };
+      }
+      const by = str(args.by, 60) ?? "Agente";
+      await ingestAnalytics({ sites: { [slug]: { collectedAt: new Date(collectedAt).toISOString(), ga4 } } });
+      await appendLog(makeLogEntry({
+        slug, account: a.name, action: "agent", by, kind: "log", status: "completed",
+        title: `GA4 gravado: ${ga4.hasData ? `${ga4.sessions28} sessões em 28 dias` : "sem linhas no período"} (${ga4.properties} propriedade${ga4.properties > 1 ? "s" : ""})`.slice(0, 300),
+      }));
+      return { ok: true, slug, panelShows: ga4Usable(ga4) ? `${ga4.sessions28} sessions (28 days)` : "no data" };
     }
     case "ingest_reputation": {
       const slug = str(args.slug, 80) ?? "";

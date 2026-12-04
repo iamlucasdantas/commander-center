@@ -34,6 +34,40 @@ export interface Ga4Snapshot {
   hasData: boolean;
 }
 
+/**
+ * GA4 que pode virar número na tela (04/12/2026, OK do Lucas): só com
+ * hasData true e pelo menos 1 propriedade. hasData false ou properties 0
+ * = "sem dado", nunca um 0 apresentado como real.
+ */
+export function ga4Usable(g?: Ga4Snapshot | null): g is Ga4Snapshot {
+  return Boolean(g && g.hasData && g.properties > 0);
+}
+
+/** Valida o GA4 enviado por um agente (ingest_metrics); null se inválido. */
+export function parseAgentGa4(raw: unknown): Ga4Snapshot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : null);
+  const req = ["sessions28", "users28", "sessionsPrev28", "usersPrev28"].map((k) => n(o[k]));
+  if (req.some((v) => v === null)) return null;
+  const properties = n(o.properties);
+  if (!properties) return null;
+  const byDay = Array.isArray(o.byDay) ? o.byDay.map(n).filter((v): v is number => v !== null).slice(-28) : [];
+  const channels = Array.isArray(o.channels)
+    ? o.channels
+        .map((c) => (c && typeof c === "object" ? (c as Record<string, unknown>) : null))
+        .filter((c): c is Record<string, unknown> => c !== null && typeof c.name === "string" && n(c.sessions) !== null)
+        .map((c) => ({ name: String(c.name).slice(0, 60), sessions: n(c.sessions) as number }))
+        .slice(0, 20)
+    : [];
+  return {
+    sessions28: req[0]!, users28: req[1]!, sessionsPrev28: req[2]!, usersPrev28: req[3]!,
+    views28: n(o.views28) ?? 0, viewsPrev28: n(o.viewsPrev28) ?? 0,
+    byDay, channels, properties,
+    hasData: o.hasData === true,
+  };
+}
+
 export interface GscSnapshot {
   clicks28: number;
   impressions28: number;

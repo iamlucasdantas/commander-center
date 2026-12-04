@@ -688,8 +688,7 @@ function WebsiteTab({
           <div className="card">
             {!ga4.hasData ? (
               <p style={{ fontSize: 14, color: "#B7A69B" }}>
-                GA4 connected, no data in the period: the property answered, but recorded no sessions
-                in the last 28 days.
+                No GA4 data: the last reading returned no rows for the last 28 days. No number is shown instead of a false zero.
               </p>
             ) : (
               <>

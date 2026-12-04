@@ -10,7 +10,7 @@
 import { money, moneyShort, pctChange } from "./insights";
 import { fmtAge, type V2AccountData } from "./v2data";
 import type { Account } from "./accounts";
-import type { SiteSnapshot } from "./analytics";
+import { ga4Usable, type SiteSnapshot } from "./analytics";
 import { SERVICE_CONFIG } from "./services";
 
 export interface V2Data {
@@ -342,7 +342,7 @@ export function buildFunnel(d: V2AccountData, snap?: SiteSnapshot | null): Funne
   const clicks = gsc ? gsc.clicks28 : null;
   // Sessões: GA4 presente mas sem linhas no período é zero REAL
   // (hasData false); GA4 ausente é "connect".
-  const sessions = ga4 ? ga4.sessions28 : null;
+  const sessions = ga4Usable(ga4) ? ga4.sessions28 : null;
   // Verificados nos últimos 28 dias: a série diária tem 30 dias
   // (índice 29 = hoje); os últimos 28 são os índices 2..29.
   const contacts28 = d.leadsByDay30V.slice(2).reduce((s, n) => s + n, 0);
@@ -373,11 +373,11 @@ export function buildFunnel(d: V2AccountData, snap?: SiteSnapshot | null): Funne
     {
       key: "sessions", label: "Sessions",
       value: sessions,
-      display: sessions !== null ? sessions.toLocaleString("en-US") : "CONNECT",
-      sub: ga4 ? (ga4.hasData ? `${ga4.users28.toLocaleString("en-US")} users` : "GA4 connected, no data in the period") : null,
+      display: sessions !== null ? sessions.toLocaleString("en-US") : ga4 ? "NO DATA" : "CONNECT",
+      sub: ga4Usable(ga4) ? `${ga4.users28.toLocaleString("en-US")} users` : ga4 ? "GA4 reading returned no data" : null,
       source: "Source: Google Analytics (GA4), last 28 days, daily collector snapshot.",
       convFromPrev: convRate(sessions, clicks),
-      missing: sessions === null ? "No GA4 property is connected for this site yet." : null,
+      missing: sessions === null ? (ga4 ? "The last GA4 reading returned no data; no number is shown instead of a false zero." : "No GA4 property is connected for this site yet.") : null,
     },
     {
       key: "contacts", label: "Contacts",

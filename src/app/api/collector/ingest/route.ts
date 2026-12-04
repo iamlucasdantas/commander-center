@@ -35,6 +35,17 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "invalid json" }, { status: 400 });
   }
   const { agenda, vercel, ...analyticsPayload } = payload;
+  // GA4 SÓ PELO AGENTE (04/12/2026, OK do Lucas): o coletor externo
+  // gravava GA4 zerado em todas as contas (a conta Google que ele usa não
+  // tem acesso às propriedades). O GA4 passa a vir só do Wenger, pelo MCP
+  // (ingest_metrics). Aqui o bloco ga4 é descartado; o Search Console e o
+  // resto seguem como antes, e o GA4 anterior fica intacto (fusão por bloco).
+  let ga4Ignored = 0;
+  if (analyticsPayload.sites) {
+    for (const v of Object.values(analyticsPayload.sites)) {
+      if (v && v.ga4) { delete v.ga4; ga4Ignored++; }
+    }
+  }
   const state = await ingestAnalytics(analyticsPayload);
   let command: CommandState | null = null;
   if (agenda || vercel) {
@@ -43,6 +54,7 @@ export async function POST(req: Request) {
   return NextResponse.json({
     ok: true,
     sites: Object.keys(state.sites).length,
+    ga4Ignored,
     socialCards: state.social?.cards.length ?? 0,
     youtube: Object.keys(state.youtube ?? {}),
     stripe: state.stripe ? { collectedAt: state.stripe.collectedAt, accounts: state.stripe.accounts.length, error: state.stripe.error ?? null } : undefined,

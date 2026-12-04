@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ACCOUNTS } from "@/lib/accounts";
-import { getAnalytics } from "@/lib/analytics";
+import { ga4Usable, getAnalytics } from "@/lib/analytics";
 import { pctChange } from "@/lib/insights";
 
 export const dynamic = "force-dynamic";
@@ -82,11 +82,12 @@ export default async function V2SocialPage() {
             </thead>
             <tbody>
               {siteRows.map(({ a, snap }) => {
-                const d = pctChange(snap?.ga4?.sessions28 ?? 0, snap?.ga4?.sessionsPrev28 ?? 0);
+                const g = ga4Usable(snap?.ga4) ? snap!.ga4! : null;
+                const d = g ? pctChange(g.sessions28, g.sessionsPrev28) : null;
                 return (
                   <tr key={a.slug}>
                     <td><b><Link className="acctlink" href={`/v2/account/${a.slug}`}>{a.name}</Link></b></td>
-                    <td>{snap?.ga4 ? snap.ga4.sessions28.toLocaleString("en-US") : "—"}</td>
+                    <td>{g ? g.sessions28.toLocaleString("en-US") : "—"}</td>
                     <td>{d !== null ? <span className={d > 0 ? "up" : d < 0 ? "down" : "hint"}>{d > 0 ? "▲" : d < 0 ? "▼" : ""} {Math.abs(d)}%</span> : "—"}</td>
                     <td>{snap?.gsc ? snap.gsc.clicks28.toLocaleString("en-US") : "—"}</td>
                     <td>{snap?.gsc ? snap.gsc.impressions28.toLocaleString("en-US") : "—"}</td>
