@@ -1,10 +1,10 @@
 // Tipos e normalização dos Pedidos SaaS, separados de requests.ts para
 // state.ts poder importá-los sem ciclo (requests.ts importa state.ts).
 
-export type RequestType = "acesso" | "pausar" | "link";
+export type RequestType = "acesso" | "pausar" | "link" | "stevo";
 export type RequestStatus = "novo" | "feito" | "falhou" | "pendente" | "cancelado";
 
-export const REQUEST_TYPES: RequestType[] = ["acesso", "pausar", "link"];
+export const REQUEST_TYPES: RequestType[] = ["acesso", "pausar", "link", "stevo"];
 export const REQUEST_STATUSES: RequestStatus[] = ["novo", "feito", "falhou", "pendente", "cancelado"];
 
 export interface ServiceRequest {
@@ -24,6 +24,10 @@ export interface ServiceRequest {
   emailUsuario?: string;
   linkNome?: string;
   linkUrl?: string;
+  /** Pedido stevo (Plano Start): dados do comprador vindos do workflow 03B. */
+  telefone?: string;
+  empresa?: string;
+  produto?: string;
   /** Texto humano do resultado (vai na resposta ao cliente). */
   resultado?: string;
   /** Motivo técnico do falhou/pendente, sem segredo. */
@@ -40,6 +44,7 @@ export const REQUEST_LABEL: Record<RequestType, string> = {
   acesso: "Acesso a usuário",
   pausar: "Pausar conta",
   link: "Link personalizado",
+  stevo: "WhatsApp (Stevo)",
 };
 
 export const LOCATION_ID_RE = /^[A-Za-z0-9]{12,40}$/;
@@ -73,6 +78,9 @@ export function normalizeRequest(raw: unknown): ServiceRequest | null {
     emailUsuario: opt(r.emailUsuario, 200),
     linkNome: opt(r.linkNome, 120),
     linkUrl: opt(r.linkUrl, 2000),
+    telefone: opt(r.telefone, 40),
+    empresa: opt(r.empresa, 200),
+    produto: opt(r.produto, 120),
     resultado: opt(r.resultado, 1000),
     motivo: opt(r.motivo, 1000),
     hlStatus: typeof r.hlStatus === "number" ? r.hlStatus : undefined,

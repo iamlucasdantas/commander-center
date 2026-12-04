@@ -60,7 +60,8 @@ export default function RequestsSection({ initial }: { initial: ServiceRequest[]
     const detail =
       r.tipo === "acesso" ? `Usuário: ${r.emailUsuario ?? "—"}`
         : r.tipo === "link" ? `${r.linkNome ?? "—"} → ${r.linkUrl ?? "—"}`
-          : "";
+          : r.tipo === "stevo" ? `${r.empresa ?? r.solicitanteNome ?? "—"} · ${r.produto ?? "Plano Start"}${r.telefone ? ` · ${r.telefone}` : ""}`
+            : "";
     return (
       <div className={`sugg-card st-${r.status === "feito" ? "feita" : r.status === "cancelado" ? "descartada" : "nova"}`} key={r.id}>
         <div className="sugg-head">
