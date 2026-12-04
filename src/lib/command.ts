@@ -13,7 +13,8 @@
 // Nenhuma escrita sai daqui para Outlook, Google, HighLevel ou
 // Vercel: as visões são de leitura.
 
-import { get, put } from "@vercel/blob";
+import { put } from "@vercel/blob";
+import { readJsonBlob } from "./blobread";
 
 export type AgendaSource = "outlook" | "google" | "highlevel";
 
@@ -104,16 +105,12 @@ export function commandConfigured(): boolean {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
 }
 
+/** Leitura fresca. Documento inexistente = vazio; qualquer outra falha
+ * LANÇA (nunca devolve vazio por engano: ver blobread.ts). */
 async function readRemote(): Promise<CommandState> {
   if (!commandConfigured()) return emptyCommand();
-  try {
-    const res = await get(COMMAND_PATH, { access: "private", useCache: false });
-    if (!res || res.statusCode !== 200 || !res.stream) return emptyCommand();
-    const text = await new Response(res.stream).text();
-    return normalize(JSON.parse(text));
-  } catch {
-    return emptyCommand();
-  }
+  const raw = await readJsonBlob(COMMAND_PATH);
+  return raw === null ? emptyCommand() : normalize(raw);
 }
 
 let memCache: { at: number; state: CommandState } | null = null;
@@ -122,7 +119,13 @@ const MEM_TTL_MS = 60_000;
 /** Estado atual dos snapshots; maxAgeMs 0 força leitura fresca. */
 export async function getCommand(maxAgeMs = MEM_TTL_MS): Promise<CommandState> {
   if (memCache && Date.now() - memCache.at < maxAgeMs) return memCache.state;
-  const s = await readRemote();
+  let s: CommandState;
+  try {
+    s = await readRemote();
+  } catch (e) {
+    if (memCache) return memCache.state; // mostra o último estado bom
+    throw e;
+  }
   memCache = { at: Date.now(), state: s };
   return s;
 }
@@ -147,7 +150,15 @@ export async function ingestCommand(payload: Partial<CommandState>): Promise<Com
       addRandomSuffix: false,
       allowOverwrite: true,
     });
-    const back = await readRemote();
+    let back;
+    try {
+      back = await readRemote();
+    } catch {
+      // a escrita foi feita; sem confirmação, devolve o que gravamos
+      const written = { ...working, _nonce: nonce } as CommandState;
+      memCache = { at: Date.now(), state: written };
+      return written;
+    }
     memCache = { at: Date.now(), state: back };
     if ((back as CommandState & { _nonce?: string })._nonce === nonce) return back;
     last = back;

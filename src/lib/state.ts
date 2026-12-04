@@ -26,7 +26,8 @@
 // leitura no mesmo fuso de instância passam por um cache em memória de
 // 15 segundos para não martelar a store a cada coleta.
 
-import { get, put } from "@vercel/blob";
+import { put } from "@vercel/blob";
+import { readJsonBlob } from "./blobread";
 import { normalizeRequest, type ServiceRequest } from "./requests-types";
 
 export interface DndRecord {
@@ -268,17 +269,12 @@ export function makeSuggestion(
   };
 }
 
-/** Leitura fresca da store, direto da origem, sem cache de CDN. */
+/** Leitura fresca, direto da origem, sem cache de CDN. Documento inexistente = vazio; qualquer outra falha
+ * LANÇA (nunca devolve vazio por engano: ver blobread.ts). */
 async function readRemote(): Promise<PanelState> {
   if (!stateConfigured()) return emptyState();
-  try {
-    const res = await get(PANEL_STATE_PATH, { access: "private", useCache: false });
-    if (!res || res.statusCode !== 200 || !res.stream) return emptyState();
-    const text = await new Response(res.stream).text();
-    return normalize(JSON.parse(text));
-  } catch {
-    return emptyState();
-  }
+  const raw = await readJsonBlob(PANEL_STATE_PATH);
+  return raw === null ? emptyState() : normalize(raw);
 }
 
 async function writeRemote(s: PanelState, nonce: string): Promise<void> {
@@ -291,13 +287,40 @@ async function writeRemote(s: PanelState, nonce: string): Promise<void> {
   });
 }
 
+// Cópia diária (incidente de 2026-12-04): a primeira escrita de cada dia
+// guarda o documento como estava em backups/panel-state-AAAA-MM-DD.json.
+// allowOverwrite false: a cópia do dia nunca é trocada; falha é ignorada.
+let backupDay = "";
+async function dailyBackup(s: PanelState): Promise<void> {
+  const day = new Date().toISOString().slice(0, 10);
+  if (backupDay === day) return;
+  if (!s.tasks.length && !s.log.length && !s.requests.length) return; // nunca guardar um vazio
+  backupDay = day;
+  try {
+    await put(`backups/panel-state-${day}.json`, JSON.stringify(s), {
+      access: "private",
+      contentType: "application/json",
+      addRandomSuffix: false,
+      allowOverwrite: false,
+    });
+  } catch {
+    // já existe (outra instância gravou) ou falhou: a escrita principal segue
+  }
+}
+
 let memCache: { at: number; state: PanelState } | null = null;
 const MEM_TTL_MS = 15_000;
 
 /** Estado atual; maxAgeMs 0 força leitura fresca da store. */
 export async function getState(maxAgeMs = MEM_TTL_MS): Promise<PanelState> {
   if (memCache && Date.now() - memCache.at < maxAgeMs) return memCache.state;
-  const s = await readRemote();
+  let s: PanelState;
+  try {
+    s = await readRemote();
+  } catch (e) {
+    if (memCache) return memCache.state; // mostra o último estado bom
+    throw e;
+  }
   memCache = { at: Date.now(), state: s };
   return s;
 }
@@ -310,7 +333,8 @@ export async function getState(maxAgeMs = MEM_TTL_MS): Promise<PanelState> {
  * várias contas gravam ao mesmo tempo.
  */
 export async function mutateState(fn: (s: PanelState) => void): Promise<PanelState> {
-  let last = await readRemote();
+  let last = await readRemote(); // lança se a leitura falhar: nada é gravado
+  await dailyBackup(last);
   for (let attempt = 0; attempt < 3; attempt++) {
     const working = normalize(JSON.parse(JSON.stringify(last)));
     fn(working);
@@ -319,7 +343,15 @@ export async function mutateState(fn: (s: PanelState) => void): Promise<PanelSta
     if (working.requests.length > REQUEST_CAP) working.requests = working.requests.slice(-REQUEST_CAP);
     const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     await writeRemote(working, nonce);
-    const back = await readRemote();
+    let back: PanelState;
+    try {
+      back = await readRemote();
+    } catch {
+      // a escrita foi feita; a releitura falhou: devolve o que foi gravado
+      const written = { ...working, _nonce: nonce };
+      memCache = { at: Date.now(), state: written };
+      return written;
+    }
     memCache = { at: Date.now(), state: back };
     if ((back as PanelState & { _nonce?: string })._nonce === nonce) return back;
     last = back;

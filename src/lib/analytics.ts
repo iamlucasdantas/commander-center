@@ -14,7 +14,8 @@
 // tela como pendência ("sem fonte de analytics", "GA4 conectado, sem
 // dados no período"), nunca como número inventado.
 
-import { get, put } from "@vercel/blob";
+import { put } from "@vercel/blob";
+import { readJsonBlob } from "./blobread";
 import { mergeReputation, normalizeReputation, type ReputationSnapshot } from "./reputation";
 
 export interface Ga4Snapshot {
@@ -180,16 +181,12 @@ export function analyticsConfigured(): boolean {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
 }
 
+/** Leitura fresca. Documento inexistente = vazio; qualquer outra falha
+ * LANÇA (nunca devolve vazio por engano: ver blobread.ts). */
 async function readRemote(): Promise<AnalyticsState> {
   if (!analyticsConfigured()) return emptyAnalytics();
-  try {
-    const res = await get(ANALYTICS_PATH, { access: "private", useCache: false });
-    if (!res || res.statusCode !== 200 || !res.stream) return emptyAnalytics();
-    const text = await new Response(res.stream).text();
-    return normalize(JSON.parse(text));
-  } catch {
-    return emptyAnalytics();
-  }
+  const raw = await readJsonBlob(ANALYTICS_PATH);
+  return raw === null ? emptyAnalytics() : normalize(raw);
 }
 
 let memCache: { at: number; state: AnalyticsState } | null = null;
@@ -198,7 +195,13 @@ const MEM_TTL_MS = 60_000;
 /** Estado atual dos snapshots; maxAgeMs 0 força leitura fresca. */
 export async function getAnalytics(maxAgeMs = MEM_TTL_MS): Promise<AnalyticsState> {
   if (memCache && Date.now() - memCache.at < maxAgeMs) return memCache.state;
-  const s = await readRemote();
+  let s: AnalyticsState;
+  try {
+    s = await readRemote();
+  } catch (e) {
+    if (memCache) return memCache.state; // mostra o último estado bom
+    throw e;
+  }
   memCache = { at: Date.now(), state: s };
   return s;
 }
@@ -294,7 +297,15 @@ export async function ingestAnalytics(payload: Partial<AnalyticsState>): Promise
       addRandomSuffix: false,
       allowOverwrite: true,
     });
-    const back = await readRemote();
+    let back;
+    try {
+      back = await readRemote();
+    } catch {
+      // a escrita foi feita; sem confirmação, devolve o que gravamos
+      const written = { ...working, _nonce: nonce } as AnalyticsState;
+      memCache = { at: Date.now(), state: written };
+      return written;
+    }
     memCache = { at: Date.now(), state: back };
     if ((back as AnalyticsState & { _nonce?: string })._nonce === nonce) return back;
     last = back;
