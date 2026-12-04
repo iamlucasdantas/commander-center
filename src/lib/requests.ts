@@ -426,7 +426,7 @@ export function stevoMenuTitle(r: Pick<ServiceRequest, "linkNome" | "empresa" | 
 }
 
 export const STEVO_DONE_TEXT =
-  "Seu WhatsApp está pronto para conectar. Na sua subconta, abra o menu \"Whatsapp\" na barra lateral. " +
+  "Seu WhatsApp está pronto para conectar. Na sua subconta, abra o menu Whatsapp na barra lateral. " +
   "No celular, abra o WhatsApp > Dispositivos conectados > Conectar um aparelho e leia o QR Code que aparece na tela. " +
   "Me avise aqui quando ler, que eu confiro a conexão.";
 
@@ -651,7 +651,15 @@ async function sendViaWorkflow(r: ServiceRequest): Promise<boolean> {
     const put = await fetch(`${HL_BASE}/contacts/${encodeURIComponent(r.contactId)}`, {
       method: "PUT",
       headers,
-      body: JSON.stringify({ customFields: [{ key: "pedido_resposta", field_value: replyFor(r) }] }),
+      // pedido_tipo vai SEMPRE junto, no mesmo PUT e antes de inscrever no
+      // workflow: o "Pedido respondido" decide template (stevo) x texto livre
+      // por ele, e nunca lê um valor herdado de pedido antigo (2026-12-04).
+      body: JSON.stringify({
+        customFields: [
+          { key: "pedido_resposta", field_value: replyFor(r) },
+          { key: "pedido_tipo", field_value: r.tipo },
+        ],
+      }),
       cache: "no-store",
       signal: AbortSignal.timeout(20000),
     });
