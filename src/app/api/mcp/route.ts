@@ -43,9 +43,26 @@ type Json = Record<string, unknown>;
 // é recusado aqui, no send_message e no hl_request POST /conversations/messages.
 const RULE27_SLUGS = new Set(["comunidade-magnetic-flows"]);
 
-function rule27Block(slug: string, type: string): string | null {
+// Exceção estreita (pedido do Lucas ao Ted em 04/12, relatado pelo Ted e
+// pelo Mourinho; deploy só com a confirmação escrita do Lucas): SMS
+// (canal direto do Lucas, WhatsApp via Wazzy/QR) liberado SÓ no
+// send_message e SÓ para estes 2 contatos da Comunidade, que não são
+// membros nem clientes. Qualquer outro contato, e o hl_request, seguem
+// presos à regra. Mudar esta lista exige PR.
+const RULE27_SMS_EXCEPTIONS: Record<string, string> = {
+  MY2TjxzUb4FiKOk3NEXJ: "Rodrigo Mendes",
+  Lkr5PDjY6KmAgkuVNBeE: "Henrique Diniz",
+};
+
+function rule27Exception(slug: string, type: string, contactId: string): string | null {
+  if (!RULE27_SLUGS.has(slug) || type.trim().toUpperCase() !== "SMS") return null;
+  return RULE27_SMS_EXCEPTIONS[contactId] ?? null;
+}
+
+function rule27Block(slug: string, type: string, contactId = ""): string | null {
   if (!RULE27_SLUGS.has(slug)) return null;
   if (type.trim().toUpperCase() !== "SMS") return null;
+  if (contactId && rule27Exception(slug, type, contactId)) return null;
   return "Rule 27: on comunidade-magnetic-flows messages go out only on the native WhatsApp channel. Use type WhatsApp, never SMS. If WhatsApp is not possible, do not send: open a P1 task.";
 }
 
@@ -126,7 +143,8 @@ const TOOLS: ToolDef[] = [
         slug: { type: "string", description: "Account slug from panel_status" },
         conversation_id: { type: "string", description: "Conversation id from list_conversations, for a REPLY inside an existing conversation. Omit it to send a FIRST message to a contact: a new conversation is created, and contact_id is then required." },
         contact_id: { type: "string", description: "Contact id from list_contacts (search by phone or name). Required when conversation_id is omitted (first message). In reply mode it is normally omitted: the tool resolves the conversation's contact on the server." },
-        type: { type: "string", enum: ["WhatsApp", "SMS", "IG", "FB", "Email", "Live_Chat"], description: "Channel type. WhatsApp = native HighLevel WhatsApp (required on comunidade-magnetic-flows). SMS = SMS, or WhatsApp through Wazzy on accounts that use Wazzy; refused on comunidade-magnetic-flows." },
+        type: { type: "string", enum: ["WhatsApp", "SMS", "IG", "FB", "Email", "Live_Chat"], description: "Channel type. WhatsApp = native HighLevel WhatsApp (required on comunidade-magnetic-flows). SMS = SMS, or WhatsApp through Wazzy on accounts that use Wazzy; refused on comunidade-magnetic-flows (only exception: Lucas's direct channel with 2 named partner contacts)." },
+        by: { type: "string", description: "Your agent name (recorded in the panel log for rule-27 exceptions)" },
         message: { type: "string", description: "The message text" },
         subject: { type: "string", description: "Email subject, required when type is Email" },
         html: { type: "string", description: "Optional email HTML body when type is Email" },
@@ -859,8 +877,6 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       if (!["WhatsApp", "SMS", "IG", "FB", "Email", "Live_Chat"].includes(type)) {
         return { error: "type must be one of WhatsApp, SMS, IG, FB, Email, Live_Chat" };
       }
-      const blocked = rule27Block(g.a.slug, type);
-      if (blocked) return { error: blocked };
       const message = str(args.message, 4000) ?? "";
       if (!message) return { error: "message is required" };
       const subject = str(args.subject, 300);
@@ -886,11 +902,20 @@ async function callTool(name: string, args: Json): Promise<unknown> {
             : "contact_id is required to send a first message (find the contact with list_contacts, searching by phone or name)",
         };
       }
+      const blocked = rule27Block(g.a.slug, type, contactId);
+      if (blocked) return { error: blocked };
+      const exception = rule27Exception(g.a.slug, type, contactId);
       const payload: Record<string, unknown> = { type, contactId, message };
       if (conversationId) payload.conversationId = conversationId;
       if (subject) payload.subject = subject;
       if (html) payload.html = html;
       const res = (await hlAgentWrite("POST", "/conversations/messages", g.pit, payload)) as Record<string, unknown> | null;
+      if (exception) {
+        await appendLog(makeLogEntry({
+          slug: g.a.slug, account: g.a.name, action: "agent", by: str(args.by, 60) ?? "Agente", kind: "log", status: "completed",
+          title: `Regra 27, exceção: SMS para ${exception} (${contactId})`.slice(0, 300),
+        }));
+      }
       return {
         slug: g.a.slug,
         conversationId: conversationId || null,
