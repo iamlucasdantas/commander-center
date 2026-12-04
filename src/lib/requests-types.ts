@@ -44,7 +44,7 @@ export const REQUEST_LABEL: Record<RequestType, string> = {
   acesso: "Acesso a usuário",
   pausar: "Pausar conta",
   link: "Link personalizado",
-  stevo: "WhatsApp Stevo (Plano Start)",
+  stevo: "WhatsApp (Stevo)",
 };
 
 export const LOCATION_ID_RE = /^[A-Za-z0-9]{12,40}$/;
