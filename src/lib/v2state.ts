@@ -11,7 +11,8 @@
 //   - Done: some enquanto a "assinatura" do item (o valor da métrica
 //     quando ele foi concluído) for a mesma; se o número mudar, o
 //     item volta sozinho, porque é um problema novo.
-import { get, put } from "@vercel/blob";
+import { put } from "@vercel/blob";
+import { readJsonBlob } from "./blobread";
 
 export interface QueueMark {
   status: "snoozed" | "done";
@@ -56,16 +57,12 @@ function normalize(raw: unknown): V2State {
   return s;
 }
 
+/** Leitura fresca. Documento inexistente = vazio; qualquer outra falha
+ * LANÇA (nunca devolve vazio por engano: ver blobread.ts). */
 async function readRemote(): Promise<V2State> {
   if (!v2StateConfigured()) return emptyV2State();
-  try {
-    const res = await get(V2_STATE_PATH, { access: "private", useCache: false });
-    if (!res || res.statusCode !== 200 || !res.stream) return emptyV2State();
-    const text = await new Response(res.stream).text();
-    return normalize(JSON.parse(text));
-  } catch {
-    return emptyV2State();
-  }
+  const raw = await readJsonBlob(V2_STATE_PATH);
+  return raw === null ? emptyV2State() : normalize(raw);
 }
 
 let memCache: { at: number; state: V2State } | null = null;
@@ -73,7 +70,13 @@ const MEM_TTL_MS = 15_000;
 
 export async function getV2State(maxAgeMs = MEM_TTL_MS): Promise<V2State> {
   if (memCache && Date.now() - memCache.at < maxAgeMs) return memCache.state;
-  const s = await readRemote();
+  let s: V2State;
+  try {
+    s = await readRemote();
+  } catch (e) {
+    if (memCache) return memCache.state; // mostra o último estado bom
+    throw e;
+  }
   memCache = { at: Date.now(), state: s };
   return s;
 }
@@ -91,7 +94,15 @@ export async function mutateV2State(fn: (s: V2State) => void): Promise<V2State> 
       addRandomSuffix: false,
       allowOverwrite: true,
     });
-    const back = await readRemote();
+    let back;
+    try {
+      back = await readRemote();
+    } catch {
+      // a escrita foi feita; sem confirmação, devolve o que gravamos
+      const written = { ...working, _nonce: nonce };
+      memCache = { at: Date.now(), state: written };
+      return written;
+    }
     memCache = { at: Date.now(), state: back };
     if (back._nonce === nonce) return back;
     last = back;
