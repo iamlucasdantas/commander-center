@@ -41,6 +41,9 @@ export interface IncomingRequest {
   email_usuario?: string;
   link_nome?: string;
   link_url?: string;
+  telefone?: string;
+  empresa?: string;
+  produto?: string;
 }
 
 function clean(v: unknown, max: number): string {
@@ -59,8 +62,14 @@ export function parseIncoming(raw: unknown): { ok: true; req: IncomingRequest } 
   const o = raw as Record<string, unknown>;
   const src = (o.customData && typeof o.customData === "object" ? { ...o, ...(o.customData as object) } : o) as Record<string, unknown>;
   const tipoRaw = clean(src.tipo ?? src.pedido_tipo, 20).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-  const tipo = (tipoRaw.startsWith("acess") ? "acesso" : tipoRaw.startsWith("paus") ? "pausar" : tipoRaw.startsWith("link") ? "link" : "") as RequestType | "";
-  if (!tipo) return { ok: false, error: "tipo must be acesso, pausar or link" };
+  const tipo = (
+    tipoRaw.startsWith("acess") ? "acesso"
+      : tipoRaw.startsWith("paus") ? "pausar"
+        : tipoRaw.startsWith("link") ? "link"
+          : tipoRaw.startsWith("stevo") ? "stevo"
+            : ""
+  ) as RequestType | "";
+  if (!tipo) return { ok: false, error: "tipo must be acesso, pausar, link or stevo" };
   const contact_id = clean(src.contact_id ?? src.contactId, 80);
   const solicitante_email = clean(src.solicitante_email ?? src.email, 200).toLowerCase();
   const solicitante_nome = clean(src.solicitante_nome ?? src.full_name ?? src.name, 200);
@@ -68,9 +77,12 @@ export function parseIncoming(raw: unknown): { ok: true; req: IncomingRequest } 
   const email_usuario = clean(src.email_usuario ?? src.pedido_email_usuario, 200).toLowerCase() || undefined;
   const link_nome = clean(src.link_nome ?? src.pedido_link_nome, 120) || undefined;
   const link_url = clean(src.link_url ?? src.pedido_link_url, 2000) || undefined;
+  const telefone = clean(src.telefone ?? src.phone, 40) || undefined;
+  const empresa = clean(src.empresa ?? src.company_name, 200) || undefined;
+  const produto = clean(src.produto, 120) || undefined;
   if (!contact_id) return { ok: false, error: "contact_id is required" };
   if (!solicitante_email || !solicitante_email.includes("@")) return { ok: false, error: "solicitante_email is required" };
-  return { ok: true, req: { tipo, contact_id, solicitante_email, solicitante_nome, subconta, email_usuario, link_nome, link_url } };
+  return { ok: true, req: { tipo, contact_id, solicitante_email, solicitante_nome, subconta, email_usuario, link_nome, link_url, telefone, empresa, produto } };
 }
 
 export function makeRequest(inc: IncomingRequest): ServiceRequest {
@@ -88,6 +100,9 @@ export function makeRequest(inc: IncomingRequest): ServiceRequest {
     emailUsuario: inc.email_usuario,
     linkNome: inc.link_nome,
     linkUrl: inc.link_url,
+    telefone: inc.telefone,
+    empresa: inc.empresa,
+    produto: inc.produto,
     tentativas: 0,
     createdAt: now,
     updatedAt: now,
@@ -289,6 +304,8 @@ export async function executeRequest(r: ServiceRequest): Promise<ExecOutcome> {
   const cid = companyId();
   if (!cid) return { status: "falhou", motivo: "HL_COMPANY_ID não configurado no Vercel", subcontas: r.subcontas };
 
+  if (r.tipo === "stevo") return executeStevo(r, cid);
+
   const resolved = r.subcontas.length
     ? ({ ok: true, ids: r.subcontas } as const)
     : await resolveOwnedLocations(r.subconta, r.solicitanteEmail, cid);
@@ -386,6 +403,163 @@ export async function executeRequest(r: ServiceRequest): Promise<ExecOutcome> {
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* Plano Start → Stevo (pedido do Lucas, 2026-12-04)                    */
+/* ------------------------------------------------------------------ */
+// Desenho: Shared/Central/ROTINA-PLANO-START.md. O workflow 03B da
+// Comunidade manda tipo "stevo" na compra. O painel NÃO mexe na Stevo
+// (isso é do De Bruyne, pelo MCP da Stevo): só acha a subconta do
+// comprador pelo e-mail e, quando o De Bruyne devolve o link whitelabel
+// permanente (update_request status novo com link_url), cria o menu
+// "Whatsapp <Nome>" nessa subconta. Nada aqui compra, apaga ou repete
+// token. Mensagem ao cliente só quando o pedido fica "feito" (regra 27:
+// pelo workflow "Pedido respondido", WhatsApp da Comunidade).
+
+export const STEVO_MAX_LOOKUPS = 3;
+
+const STEVO_ICON = { name: "whatsapp", fontFamily: "fab" };
+
+export function stevoMenuTitle(r: Pick<ServiceRequest, "linkNome" | "empresa" | "solicitanteNome">): string {
+  if (r.linkNome && r.linkNome.trim().length >= 2) return r.linkNome.trim().slice(0, 60);
+  const base = (r.empresa || r.solicitanteNome || "").trim().split(/\s+/)[0] || "";
+  return (base ? `Whatsapp ${base}` : "Whatsapp").slice(0, 60);
+}
+
+export const STEVO_DONE_TEXT =
+  "Seu WhatsApp está pronto para conectar. Na sua subconta, abra o menu \"Whatsapp\" na barra lateral. " +
+  "No celular, abra o WhatsApp > Dispositivos conectados > Conectar um aparelho e leia o QR Code que aparece na tela. " +
+  "Me avise aqui quando ler, que eu confiro a conexão.";
+
+interface HLMenu {
+  id?: string;
+  title?: string;
+  icon?: { name?: string };
+  locations?: string[];
+}
+
+/** Menus do WhatsApp já existentes nesta subconta (para nunca duplicar). */
+async function whatsappMenusFor(locationId: string): Promise<{ ok: boolean; menus: HLMenu[]; status: number }> {
+  const out: HLMenu[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < 20; page++) {
+    const x = await agency("GET", `/custom-menus/?limit=100&skip=${page * 100}`);
+    if (x.status !== 200) return { ok: false, menus: [], status: x.status };
+    const items = ((x.data as { customMenus?: HLMenu[] } | null)?.customMenus ?? []).filter((m) => m && typeof m === "object");
+    let fresh = 0;
+    for (const m of items) {
+      const key = m.id ?? JSON.stringify(m);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      fresh++;
+      if (m.icon?.name === "whatsapp" && Array.isArray(m.locations) && m.locations.includes(locationId)) out.push(m);
+    }
+    if (items.length < 100 || fresh === 0) break;
+  }
+  return { ok: true, menus: out, status: 200 };
+}
+
+async function executeStevo(r: ServiceRequest, cid: string): Promise<ExecOutcome> {
+  // 1) subconta do comprador: a que o agente já informou, ou pelo e-mail
+  let ids = r.subcontas.length ? r.subcontas : [];
+  if (!ids.length) {
+    const explicit = r.subconta.trim();
+    const found = await findUser(r.solicitanteEmail, cid);
+    if (found.status !== 200) {
+      return { status: "falhou", motivo: `Busca de usuários na agência respondeu ${found.status}`, hlStatus: found.status, subcontas: [] };
+    }
+    const owned = found.user?.locationIds ?? [];
+    if (explicit && LOCATION_ID_RE.test(explicit)) {
+      if (!owned.includes(explicit)) {
+        return { status: "pendente", motivo: `A subconta ${explicit} não tem ${r.solicitanteEmail} como usuário. Confirmar com o Lucas antes de configurar.`, subcontas: [] };
+      }
+      ids = [explicit];
+    } else if (owned.length === 0) {
+      const attempt = r.tentativas + 1;
+      return {
+        status: "pendente",
+        motivo:
+          attempt >= STEVO_MAX_LOOKUPS
+            ? `Subconta de ${r.solicitanteEmail} ainda não existe depois de ${attempt} tentativas: conferir o SaaS Configurator e avisar o Lucas.`
+            : `Subconta ainda não existe (tentativa ${attempt} de ${STEVO_MAX_LOOKUPS}; o SaaS Configurator pode demorar). Reexecutar com update_request status novo em 10 min.`,
+        subcontas: [],
+      };
+    } else if (owned.length > 1) {
+      return {
+        status: "pendente",
+        motivo: `${r.solicitanteEmail} é usuário de ${owned.length} subcontas (${owned.slice(0, 5).join(", ")}). Informar a do Plano Start com update_request status novo e subconta=<id>.`,
+        subcontas: [],
+      };
+    } else {
+      ids = owned;
+    }
+  }
+  const loc = ids[0];
+
+  // 2) sem link ainda: a configuração da Stevo é do De Bruyne
+  if (!r.linkUrl) {
+    return {
+      status: "pendente",
+      motivo: `Subconta ${loc} encontrada. Aguarda De Bruyne: Stevo pelo manual (seção 3) e depois update_request status novo com link_url = link whitelabel permanente.`,
+      subcontas: [loc],
+    };
+  }
+
+  // 3) link pronto: menu "Whatsapp <Nome>" só nesta subconta, sem duplicar
+  const url = normalizeUrl(r.linkUrl);
+  if (!url) return { status: "pendente", motivo: `link_url inválido: "${r.linkUrl}"`, subcontas: [loc] };
+  const existing = await whatsappMenusFor(loc);
+  if (!existing.ok) {
+    return { status: "falhou", motivo: `Leitura dos menus respondeu ${existing.status}`, hlStatus: existing.status, subcontas: [loc] };
+  }
+  const title = stevoMenuTitle(r);
+  if (existing.menus.length) {
+    return {
+      status: "pendente",
+      motivo: `A subconta ${loc} já tem menu de WhatsApp (${existing.menus.map((m) => m.title || m.id).join(", ")}). Nada criado: conferir se o link é o novo; apagar ou trocar só com ordem do Lucas.`,
+      subcontas: [loc],
+    };
+  }
+  const body = {
+    title,
+    url,
+    icon: STEVO_ICON,
+    showOnCompany: false,
+    showOnLocation: true,
+    showToAllLocations: false,
+    locations: [loc],
+    openMode: "iframe",
+    userRole: "all",
+    allowCamera: false,
+    allowMicrophone: false,
+  };
+  let x = await agency("POST", "/custom-menus", body);
+  if (x.status === 404) x = await agency("POST", "/custom-menus/", body);
+  if (x.status < 200 || x.status >= 300) {
+    return { status: "falhou", motivo: `Criar menu "${title}" respondeu ${x.status}: ${short(x.data)}`, hlStatus: x.status, subcontas: [loc] };
+  }
+  return { status: "feito", resultado: STEVO_DONE_TEXT, hlStatus: x.status, subcontas: [loc] };
+}
+
+/** Tarefa P1 que acompanha um pedido stevo (dono De Bruyne, apoio Tite). */
+export function stevoTaskDraft(r: ServiceRequest) {
+  const who = r.empresa || r.solicitanteNome || r.solicitanteEmail;
+  return {
+    title: `Stevo: ${who}`.slice(0, 300),
+    priority: 1 as const,
+    project: r.slug,
+    note: [
+      `Pedido ${r.id} (Plano Start). Dono: De Bruyne (skill stevo-whatsapp). Apoio: Tite (cliente, só WhatsApp da Comunidade, regra 27).`,
+      `Comprador: ${r.solicitanteEmail}${r.telefone ? ` · ${r.telefone}` : ""}.`,
+      r.subcontas.length ? `Subconta: ${r.subcontas[0]}.` : `Subconta: ${r.motivo ?? "não encontrada ainda"}.`,
+      "Nunca repetir token, nunca comprar vaga ou plano, nunca apagar instância ou menu sem ordem do Lucas.",
+    ].join(" ").slice(0, 2000),
+    supportTicket: false,
+    definitiveSolution: false,
+    origin: "agent" as const,
+    by: "painel",
+  };
+}
+
 function short(data: unknown): string {
   try {
     const s = JSON.stringify(data);
@@ -456,8 +630,9 @@ export function replyFor(r: ServiceRequest): string {
 // (Timing & Pacing › Send bot to sleep › Manual Message), e o membro fica
 // sem IA. Mensagem de WORKFLOW não pausa o bot. Então o painel grava a
 // resposta no campo do contato pedido_resposta e inscreve o contato no
-// workflow "Pedido respondido" (ação SMS = WhatsApp via Wazzy com
-// {{contact.pedido_resposta}}). O callback Inbound Webhook fica como reserva.
+// workflow "Pedido respondido" (ação WhatsApp nativa da HighLevel com
+// {{contact.pedido_resposta}}; desde 2026-12-04, regra 27: nunca ação SMS).
+// O callback Inbound Webhook fica como reserva.
 const REPLY_WORKFLOW_ID = process.env.REQUESTS_REPLY_WORKFLOW_ID || "a9cc5cf9-773e-4074-b6c8-3ed16c79e270";
 
 async function sendViaWorkflow(r: ServiceRequest): Promise<boolean> {
@@ -494,7 +669,13 @@ async function sendViaWorkflow(r: ServiceRequest): Promise<boolean> {
   }
 }
 
+/** Pedido stevo só fala com o cliente quando fica pronto (o resto é do Tite). */
+export function shouldNotify(r: Pick<ServiceRequest, "tipo" | "status">): boolean {
+  return r.tipo !== "stevo" || r.status === "feito";
+}
+
 export async function notifyHighLevel(r: ServiceRequest): Promise<boolean> {
+  if (!shouldNotify(r)) return false;
   if (await sendViaWorkflow(r)) return true;
   const url = process.env.REQUESTS_CALLBACK_URL;
   if (!url) return false;

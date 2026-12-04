@@ -4,7 +4,7 @@ import { getPitToken, hasResolvedToken } from "@/lib/pit";
 import { SERVICE_CONFIG } from "@/lib/services";
 import { appendLog, effectivePriority, getState, makeLogEntry, makeSuggestion, makeTask, mutateState, stateConfigured, type PanelTask } from "@/lib/state";
 import { getAnalytics, ingestAnalytics } from "@/lib/analytics";
-import { applyOutcome, executeRequest, notifyHighLevel, REQUEST_STATUSES, requestsSlug, type RequestStatus, type ServiceRequest } from "@/lib/requests";
+import { applyOutcome, executeRequest, notifyHighLevel, REQUEST_STATUSES, requestsSlug, STEVO_DONE_TEXT, type RequestStatus, type ServiceRequest } from "@/lib/requests";
 import { fetchV2Account } from "@/lib/v2data";
 import { accountHealthV2, diagnosisFor, doNextFor } from "@/lib/v2insights";
 import { hlLink } from "@/lib/v2data";
@@ -274,7 +274,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "list_requests",
-    description: "List the SaaS requests members sent through the Comunidade Conversation AI (acesso = give a user access to a subaccount, pausar = pause a subaccount, link = create a custom menu link). The panel executes them automatically through the agency API; this lists what is left: status pendente (the code could not decide: requester is not a user of that subaccount, subaccount name ambiguous, missing data) and falhou (HighLevel answered an error). Each item carries motivo (why) and hlStatus. Read-only.",
+    description: "List the SaaS requests members sent through the Comunidade Conversation AI (acesso = give a user access to a subaccount, pausar = pause a subaccount, link = create a custom menu link, stevo = Plano Start purchase: De Bruyne sets up the Stevo WhatsApp instance, then the panel creates the \"Whatsapp <Nome>\" menu). The panel executes them automatically through the agency API; this lists what is left: status pendente (the code could not decide: requester is not a user of that subaccount, subaccount name ambiguous, missing data) and falhou (HighLevel answered an error). Each item carries motivo (why) and hlStatus. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -286,7 +286,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "update_request",
-    description: "Close or retry one SaaS request. status feito = you solved it by hand (say how in note); cancelado = should not be done (say why in note); pendente = still needs Lucas (create a P2 task with create_task and put the task title in note); novo = execute again through the agency API (use after fixing the data with subconta, email_usuario, link_nome or link_url). The customer is answered by HighLevel through the callback; never message the customer yourself.",
+    description: "Close or retry one SaaS request. status feito = you solved it by hand (say how in note); cancelado = should not be done (say why in note); pendente = still needs Lucas (create a P2 task with create_task and put the task title in note); novo = execute again through the agency API (use after fixing the data with subconta, email_usuario, link_nome or link_url). stevo: after the Stevo instance is ready, call status novo with link_url = the permanent whitelabel link (and subconta if the buyer has several); the panel creates the \"Whatsapp <Nome>\" menu (icon whatsapp, iframe, only that subaccount, never a duplicate) and answers the customer with the QR step. A stevo request only messages the customer when it becomes feito. The customer is answered by HighLevel through the callback; never message the customer yourself.",
     inputSchema: {
       type: "object",
       properties: {
@@ -297,7 +297,7 @@ const TOOLS: ToolDef[] = [
         subconta: { type: "string", description: "Corrected subaccount id or exact name (only with status novo)" },
         email_usuario: { type: "string", description: "Corrected user email (acesso, only with status novo)" },
         link_nome: { type: "string", description: "Corrected link title (link, only with status novo)" },
-        link_url: { type: "string", description: "Corrected link URL (link, only with status novo)" },
+        link_url: { type: "string", description: "Corrected link URL (link), or the permanent Stevo whitelabel link (stevo); only with status novo" },
       },
       required: ["id", "status", "by"],
       additionalProperties: false,
@@ -1105,6 +1105,7 @@ async function callTool(name: string, args: Json): Promise<unknown> {
           if (fix.linkUrl) x.linkUrl = fix.linkUrl;
         }
         x.status = status;
+        if (status === "feito" && x.tipo === "stevo" && !x.resultado) x.resultado = STEVO_DONE_TEXT;
         if (note) x.motivo = note;
         x.by = by;
         x.updatedAt = new Date().toISOString();

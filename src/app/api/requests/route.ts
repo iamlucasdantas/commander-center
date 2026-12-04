@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
-import { getState, mutateState, stateConfigured } from "@/lib/state";
+import { getState, makeTask, mutateState, stateConfigured } from "@/lib/state";
 import {
   applyOutcome, executeRequest, makeRequest, notifyHighLevel, parseIncoming,
-  REQUEST_STATUSES, requestsConfigured, requestsSlug,
+  REQUEST_STATUSES, requestsConfigured, requestsSlug, shouldNotify, stevoTaskDraft,
   type RequestStatus, type ServiceRequest,
 } from "@/lib/requests";
 
@@ -15,7 +15,7 @@ import {
 //   Header: x-request-key = env REQUEST_KEY (sem a env, 503: a porta
 //   nunca fica aberta por engano).
 //   Body (JSON, plano ou dentro de customData):
-//     { "tipo": "acesso" | "pausar" | "link",
+//     { "tipo": "acesso" | "pausar" | "link" | "stevo",
 //       "contact_id": "...", "solicitante_email": "...",
 //       "solicitante_nome": "...", "subconta": "<id ou nome>",
 //       "email_usuario": "...", "link_nome": "...", "link_url": "..." }
@@ -24,6 +24,12 @@ import {
 //   devolvido à HighLevel pelo Inbound Webhook (REQUESTS_CALLBACK_URL).
 //   A resposta HTTP traz o status final e a mensagem para o cliente,
 //   então o workflow também pode usar a própria resposta do webhook.
+//   tipo "stevo" (Plano Start, 2026-12-04, ROTINA-PLANO-START.md): vem
+//   do workflow 03B com telefone/empresa/produto; o painel só acha a
+//   subconta pelo e-mail, abre a tarefa P1 "Stevo: <empresa>" e NÃO
+//   manda mensagem ao cliente (só quando o pedido fica "feito"). Compra
+//   repetida do mesmo e-mail em 24 h com pedido stevo aberto não cria
+//   outro pedido (o 03B tem dois gatilhos).
 //
 //   GET /api/requests?status=novo|feito|falhou|pendente|cancelado|all
 //   Leitura pelo painel (atrás do SSO do Vercel), do mais novo ao mais
@@ -63,6 +69,20 @@ export async function POST(req: Request) {
   const parsed = parseIncoming(body);
   if (!parsed.ok) return err(400, parsed.error);
 
+  if (parsed.req.tipo === "stevo") {
+    const cutoff = Date.now() - 24 * 3600 * 1000;
+    const dup = (await getState(0)).requests.find(
+      (x) =>
+        x.tipo === "stevo" &&
+        x.solicitanteEmail === parsed.req.solicitante_email &&
+        (x.status === "novo" || x.status === "pendente" || x.status === "falhou") &&
+        Date.parse(x.createdAt) >= cutoff,
+    );
+    if (dup) {
+      return NextResponse.json({ ok: true, id: dup.id, tipo: dup.tipo, status: dup.status, duplicate: true, motivo: dup.motivo ?? null, notified: false });
+    }
+  }
+
   const r = makeRequest(parsed.req);
   try {
     await mutateState((s) => {
@@ -75,6 +95,18 @@ export async function POST(req: Request) {
   const out = await executeRequest(r);
   const updated = (await applyOutcome(r.id, out, "painel")) ?? { ...r, ...out };
   const notified = await notifyHighLevel(updated);
+  let taskId: string | null = null;
+  if (updated.tipo === "stevo") {
+    const task = makeTask(stevoTaskDraft(updated));
+    try {
+      await mutateState((s) => {
+        if (!s.tasks.some((t) => t.id === task.id)) s.tasks.push(task);
+      });
+      taskId = task.id;
+    } catch {
+      taskId = null;
+    }
+  }
   return NextResponse.json({
     ok: true,
     id: updated.id,
@@ -83,10 +115,12 @@ export async function POST(req: Request) {
     mensagem: replyText(updated),
     motivo: updated.motivo ?? null,
     notified,
+    ...(updated.tipo === "stevo" ? { taskId } : {}),
   });
 }
 
 function replyText(r: ServiceRequest): string {
+  if (!shouldNotify(r)) return "";
   // mesma mensagem que vai pelo callback (replyFor), exposta na resposta
   // para o workflow poder usar {{webhook.mensagem}} se preferir
   return r.status === "feito" && r.resultado
