@@ -48,8 +48,7 @@ export default function SiteSection({ slug, site }: { slug: string; site?: SiteS
                 </div>
                 {!ga4.hasData ? (
                   <p style={{ fontSize: 14, color: "#B7A69B", marginTop: 8 }}>
-                    GA4 connected, no data in the period: the property answered, but recorded no sessions
-                    in the last 28 days.
+                    No GA4 data: the last reading returned no rows for the last 28 days. No number is shown instead of a false zero.
                   </p>
                 ) : (
                   <>
