@@ -24,10 +24,10 @@ import { appendLog, makeLogEntry, mutateState, stateConfigured } from "./state";
 const HL_BASE = "https://services.leadconnectorhq.com";
 
 export {
-  REQUEST_LABEL, REQUEST_STATUSES, REQUEST_TYPES, normalizeRequest, requestsConfigured, requestsSlug,
+  DONE_FOLLOW_UP, doneReply, REQUEST_LABEL, REQUEST_STATUSES, REQUEST_TYPES, normalizeRequest, requestsConfigured, requestsSlug,
   type RequestStatus, type RequestType, type ServiceRequest,
 } from "./requests-types";
-import { LOCATION_ID_RE, REQUEST_LABEL, requestsSlug, type RequestStatus, type RequestType, type ServiceRequest } from "./requests-types";
+import { doneReply, LOCATION_ID_RE, REQUEST_LABEL, requestsSlug, type RequestStatus, type RequestType, type ServiceRequest } from "./requests-types";
 
 /* ------------------------------------------------------------------ */
 /* Entrada do webhook                                                  */
@@ -612,6 +612,16 @@ export async function applyOutcome(id: string, out: ExecOutcome, by: string): Pr
 
 /** Texto que a HighLevel manda de volta ao cliente, por status. */
 export function replyFor(r: ServiceRequest): string {
+  if (r.status === "feito" && r.resultado) return doneReply(r.resultado, r.tipo);
+  return baseReply(r);
+}
+
+/**
+ * Texto sem a pergunta final. É o que entra na chave do aviso (noticeKey),
+ * para um pedido já avisado antes da pergunta (2026-12-04) não receber a
+ * mesma mensagem de novo só porque o texto ganhou a frase.
+ */
+function baseReply(r: ServiceRequest): string {
   if (r.status === "feito" && r.resultado) return r.resultado;
   if (r.status === "pendente") return "Recebi seu pedido, mas preciso confirmar um detalhe com a equipe. Te respondo aqui em breve.";
   if (r.status === "falhou") return "Recebi seu pedido, mas deu um erro ao executar. A equipe já foi avisada e te responde aqui.";
@@ -685,7 +695,7 @@ export function shouldNotify(r: Pick<ServiceRequest, "tipo" | "status">): boolea
 
 /** Chave do aviso: mesmo status + mesmo texto = mesma mensagem ao cliente. */
 export function noticeKey(r: ServiceRequest): string {
-  return `${r.status}:${createHash("sha256").update(replyFor(r)).digest("hex").slice(0, 16)}`;
+  return `${r.status}:${createHash("sha256").update(baseReply(r)).digest("hex").slice(0, 16)}`;
 }
 
 // UM AVISO POR RESULTADO (2026-12-04): o pedido do Kauan foi fechado duas
