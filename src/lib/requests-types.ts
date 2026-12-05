@@ -12,8 +12,14 @@ export const REQUEST_STATUSES: RequestStatus[] = ["novo", "feito", "falhou", "pe
 // Conversation AI na conversa, então a pergunta vai junto da mensagem.
 export const DONE_FOLLOW_UP = "Pode testar e me dizer se ficou certo?";
 
-/** Texto ao cliente de um pedido "feito": o resultado + a pergunta, uma vez só. */
-export function doneReply(resultado: string): string {
+/**
+ * Texto ao cliente de um pedido "feito": o resultado + a pergunta, uma vez só.
+ * O stevo (Plano Start) fica de fora (Lucas, 2026-12-04, "Aprovar, sem o
+ * Plano Start"): o texto dele foi aprovado palavra por palavra e vai como
+ * template da Meta, então sai exatamente como está.
+ */
+export function doneReply(resultado: string, tipo?: RequestType): string {
+  if (tipo === "stevo") return resultado;
   const base = resultado.trimEnd();
   return base.endsWith(DONE_FOLLOW_UP) ? base : `${base} ${DONE_FOLLOW_UP}`;
 }

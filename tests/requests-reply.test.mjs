@@ -19,6 +19,18 @@ test("trailing whitespace in the result does not double the space", () => {
   assert.equal(doneReply("Link criado.  \n"), "Link criado. Pode testar e me dizer se ficou certo?");
 });
 
+test("stevo (Plano Start) keeps the approved text exactly, without the question", () => {
+  const approved = "Seu WhatsApp está pronto para conectar. Na sua subconta, abra o menu Whatsapp na barra lateral. No celular, abra o WhatsApp > Dispositivos conectados > Conectar um aparelho e leia o QR Code que aparece na tela. Me avise aqui quando ler, que eu confiro a conexão.";
+  assert.equal(doneReply(approved, "stevo"), approved);
+  assert.ok(!doneReply(approved, "stevo").includes(DONE_FOLLOW_UP));
+});
+
+test("link, acesso and pausar get the question", () => {
+  for (const tipo of ["link", "acesso", "pausar"]) {
+    assert.equal(doneReply("Feito.", tipo), "Feito. Pode testar e me dizer se ficou certo?");
+  }
+});
+
 test("question is never added twice (re-run or manual close)", () => {
   const once = doneReply("Conta pausada.");
   assert.equal(doneReply(once), once);

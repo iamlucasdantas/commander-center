@@ -612,7 +612,7 @@ export async function applyOutcome(id: string, out: ExecOutcome, by: string): Pr
 
 /** Texto que a HighLevel manda de volta ao cliente, por status. */
 export function replyFor(r: ServiceRequest): string {
-  if (r.status === "feito" && r.resultado) return doneReply(r.resultado);
+  if (r.status === "feito" && r.resultado) return doneReply(r.resultado, r.tipo);
   return baseReply(r);
 }
 

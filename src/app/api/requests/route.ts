@@ -124,7 +124,7 @@ function replyText(r: ServiceRequest): string {
   // mesma mensagem que vai pelo callback (replyFor), exposta na resposta
   // para o workflow poder usar {{webhook.mensagem}} se preferir
   return r.status === "feito" && r.resultado
-    ? doneReply(r.resultado)
+    ? doneReply(r.resultado, r.tipo)
     : r.status === "pendente"
       ? "Recebi seu pedido, mas preciso confirmar um detalhe com a equipe. Te respondo aqui em breve."
       : r.status === "falhou"
