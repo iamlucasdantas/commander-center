@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import { getState, makeTask, mutateState, stateConfigured } from "@/lib/state";
 import {
-  applyOutcome, executeRequest, makeRequest, notifyHighLevel, parseIncoming,
+  applyOutcome, doneReply, executeRequest, makeRequest, notifyHighLevel, parseIncoming,
   REQUEST_STATUSES, requestsConfigured, requestsSlug, shouldNotify, stevoTaskDraft,
   type RequestStatus, type ServiceRequest,
 } from "@/lib/requests";
@@ -124,7 +124,7 @@ function replyText(r: ServiceRequest): string {
   // mesma mensagem que vai pelo callback (replyFor), exposta na resposta
   // para o workflow poder usar {{webhook.mensagem}} se preferir
   return r.status === "feito" && r.resultado
-    ? r.resultado
+    ? doneReply(r.resultado)
     : r.status === "pendente"
       ? "Recebi seu pedido, mas preciso confirmar um detalhe com a equipe. Te respondo aqui em breve."
       : r.status === "falhou"

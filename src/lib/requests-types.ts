@@ -7,6 +7,17 @@ export type RequestStatus = "novo" | "feito" | "falhou" | "pendente" | "cancelad
 export const REQUEST_TYPES: RequestType[] = ["acesso", "pausar", "link", "stevo"];
 export const REQUEST_STATUSES: RequestStatus[] = ["novo", "feito", "falhou", "pendente", "cancelado"];
 
+// Pergunta no fim da resposta de pedido "feito" (ordem do Lucas, 2026-12-04):
+// a rotina de retornos do Tite saiu; quem trata a resposta do cliente é a
+// Conversation AI na conversa, então a pergunta vai junto da mensagem.
+export const DONE_FOLLOW_UP = "Pode testar e me dizer se ficou certo?";
+
+/** Texto ao cliente de um pedido "feito": o resultado + a pergunta, uma vez só. */
+export function doneReply(resultado: string): string {
+  const base = resultado.trimEnd();
+  return base.endsWith(DONE_FOLLOW_UP) ? base : `${base} ${DONE_FOLLOW_UP}`;
+}
+
 export interface ServiceRequest {
   id: string;
   tipo: RequestType;
