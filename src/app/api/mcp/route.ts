@@ -12,6 +12,7 @@ import { hlLink } from "@/lib/v2data";
 import { isSecretCustomValue } from "@/lib/secret-mask";
 import { reputationHasNumbers, reputationLine, reputationShowsNumbers, type ReputationSnapshot } from "@/lib/reputation";
 import { rule27Block, rule27Exception } from "@/lib/rule27";
+import { mcpAccess, READ_ONLY_REFUSAL, toolAllowed, type McpAccess } from "@/lib/mcp-access";
 
 /** Reputação para os agentes: com a última coleta falha, só "sem dado" (decisão do Lucas, 02/12/2026). */
 function repView(rep: ReputationSnapshot | undefined) {
@@ -365,10 +366,8 @@ function websiteView(slug: string, snap: import("@/lib/analytics").SiteSnapshot 
   };
 }
 
-function authorized(req: Request): "ok" | "unset" | "bad" {
-  const key = process.env.PANEL_API_KEY;
-  if (!key) return "unset";
-  return req.headers.get("x-panel-key") === key ? "ok" : "bad";
+function authorized(req: Request): McpAccess {
+  return mcpAccess(req.headers.get("x-panel-key"), process.env.PANEL_API_KEY, process.env.PANEL_READONLY_KEY);
 }
 
 function rpcError(id: unknown, code: number, message: string, status = 200) {
@@ -1257,11 +1256,12 @@ export async function POST(req: Request) {
     case "ping":
       return rpcResult(id, {});
     case "tools/list":
-      return rpcResult(id, { tools: TOOLS });
+      return rpcResult(id, { tools: TOOLS.filter((t) => toolAllowed(auth, t.name)) });
     case "tools/call": {
       const name = typeof msg.params?.name === "string" ? msg.params.name : "";
       const args = (msg.params?.arguments && typeof msg.params.arguments === "object" ? msg.params.arguments : {}) as Json;
       if (!TOOLS.some((t) => t.name === name)) return rpcError(id, -32602, `Unknown tool ${name}`);
+      if (!toolAllowed(auth, name)) return rpcResult(id, { ...text({ error: READ_ONLY_REFUSAL }), isError: true });
       try {
         const out = await callTool(name, args);
         const isErr = Boolean(out && typeof out === "object" && "error" in (out as Json));
