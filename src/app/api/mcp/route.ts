@@ -10,6 +10,7 @@ import { fetchV2Account } from "@/lib/v2data";
 import { accountHealthV2, diagnosisFor, doNextFor } from "@/lib/v2insights";
 import { hlLink } from "@/lib/v2data";
 import { reputationHasNumbers, reputationLine, reputationShowsNumbers, type ReputationSnapshot } from "@/lib/reputation";
+import { rule27Block, rule27Exception } from "@/lib/rule27";
 
 /** Reputação para os agentes: com a última coleta falha, só "sem dado" (decisão do Lucas, 02/12/2026). */
 function repView(rep: ReputationSnapshot | undefined) {
@@ -37,35 +38,7 @@ const PROTOCOL = "2025-03-26";
 
 type Json = Record<string, unknown>;
 
-// Regra 27 (Lucas, 2026-12-04): toda mensagem a membro da Comunidade sai
-// SOMENTE pelo WhatsApp nativo da HighLevel na subconta da Comunidade.
-// type "SMS" lá vira torpedo (aconteceu com o Kauan em 04/12 06:32), então
-// é recusado aqui, no send_message e no hl_request POST /conversations/messages.
-const RULE27_SLUGS = new Set(["comunidade-magnetic-flows"]);
-
-// Exceção estreita (pedido do Lucas ao Ted em 04/12, relatado pelo Ted e
-// pelo Mourinho; deploy só com a confirmação escrita do Lucas): SMS
-// (canal direto do Lucas, WhatsApp via Wazzy/QR) liberado SÓ no
-// send_message e SÓ para estes 2 contatos da Comunidade, que não são
-// membros nem clientes. Qualquer outro contato, e o hl_request, seguem
-// presos à regra. Mudar esta lista exige PR.
-const RULE27_SMS_EXCEPTIONS: Record<string, string> = {
-  MY2TjxzUb4FiKOk3NEXJ: "Rodrigo Mendes",
-  Lkr5PDjY6KmAgkuVNBeE: "Henrique Diniz",
-};
-
-function rule27Exception(slug: string, type: string, contactId: string): string | null {
-  if (!RULE27_SLUGS.has(slug) || type.trim().toUpperCase() !== "SMS") return null;
-  return RULE27_SMS_EXCEPTIONS[contactId] ?? null;
-}
-
-function rule27Block(slug: string, type: string, contactId = ""): string | null {
-  if (!RULE27_SLUGS.has(slug)) return null;
-  if (type.trim().toUpperCase() !== "SMS") return null;
-  if (contactId && rule27Exception(slug, type, contactId)) return null;
-  return "Rule 27: on comunidade-magnetic-flows messages go out only on the native WhatsApp channel. Use type WhatsApp, never SMS. If WhatsApp is not possible, do not send: open a P1 task.";
-}
-
+// Regra 27 e a exceção estreita de SMS: src/lib/rule27.ts.
 interface ToolDef {
   name: string;
   description: string;
