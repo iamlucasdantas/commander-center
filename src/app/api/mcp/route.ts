@@ -9,6 +9,7 @@ import { applyOutcome, executeRequest, notifyHighLevel, REQUEST_STATUSES, reques
 import { fetchV2Account } from "@/lib/v2data";
 import { accountHealthV2, diagnosisFor, doNextFor } from "@/lib/v2insights";
 import { hlLink } from "@/lib/v2data";
+import { isSecretCustomValue } from "@/lib/secret-mask";
 import { reputationHasNumbers, reputationLine, reputationShowsNumbers, type ReputationSnapshot } from "@/lib/reputation";
 import { rule27Block, rule27Exception } from "@/lib/rule27";
 
@@ -807,13 +808,12 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       const res = (await hlAgentGet(`/locations/${g.a.locationId}/customValues`, g.pit)) as {
         customValues?: Record<string, unknown>[];
       };
-      const secretName = /(key|token|secret|private|integration|password|senha)/i;
       return {
         slug: g.a.slug,
         name: g.a.name,
         customValues: (res.customValues ?? []).map((cv) => {
           const nm = typeof cv.name === "string" ? cv.name : "";
-          const hidden = secretName.test(nm);
+          const hidden = isSecretCustomValue(nm, cv.value);
           return {
             id: cv.id ?? null,
             name: nm,
@@ -951,7 +951,7 @@ async function callTool(name: string, args: Json): Promise<unknown> {
       const name = str(args.name, 200) ?? "";
       const value = typeof args.value === "string" ? args.value.slice(0, 2000) : "";
       if (!cvId || !name) return { error: "custom_value_id and name are required" };
-      if (/(key|token|secret|private|integration|password|senha)/i.test(name)) {
+      if (isSecretCustomValue(name, value)) {
         return { error: "Credential-looking custom values cannot be changed through this tool" };
       }
       const res = (await hlAgentWrite("PUT", `/locations/${g.a.locationId}/customValues/${encodeURIComponent(cvId)}`, g.pit, { name, value })) as Record<string, unknown> | null;
