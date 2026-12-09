@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
-import { getState, makeTask, mutateState, stateConfigured } from "@/lib/state";
+import { appendLog, getState, makeLogEntry, makeTask, mutateState, stateConfigured } from "@/lib/state";
 import {
-  applyOutcome, doneReply, executeRequest, makeRequest, notifyHighLevel, parseIncoming,
+  applyOutcome, doneReply, executeRequest, makeRequest, notifyHighLevel, parseIncoming, readContactPedido,
   REQUEST_STATUSES, requestsConfigured, requestsSlug, shouldNotify, stevoTaskDraft,
   type RequestStatus, type ServiceRequest,
 } from "@/lib/requests";
+import { flatBody, incompleteMotivo, inferTipo, isMissingTipo, mergeFromContact, missingFor } from "@/lib/requests-recover";
+
+/** Espera antes de reler o contato: a IA grava os campos uns segundos depois de acionar. */
+const RECOVER_WAIT_MS = 8000;
 
 // PEDIDOS SAAS DA COMUNIDADE (pedido do Lucas, 2026-12-03): porta de
 // entrada do workflow "Pedido de serviço" da HighLevel. Desenho em
@@ -30,6 +34,11 @@ import {
 //   manda mensagem ao cliente (só quando o pedido fica "feito"). Compra
 //   repetida do mesmo e-mail em 24 h com pedido stevo aberto não cria
 //   outro pedido (o 03B tem dois gatilhos).
+//   Sem tipo (C-01, 2026-12-09): com contact_id e e-mail, o painel espera
+//   8 s, relê os pedido_* do contato, deduz o tipo só quando não há dúvida
+//   (link_url = link, email_usuario = acesso) e GUARDA como "pendente",
+//   sem executar (src/lib/requests-recover.ts). Sem como deduzir: 400 e
+//   uma linha no log do painel.
 //
 //   GET /api/requests?status=novo|feito|falhou|pendente|cancelado|all
 //   Leitura pelo painel (atrás do SSO do Vercel), do mais novo ao mais
@@ -66,8 +75,50 @@ export async function POST(req: Request) {
   if (!stateConfigured()) return err(503, "Internal storage is not configured yet");
 
   const body = await req.json().catch(() => null);
-  const parsed = parseIncoming(body);
+  let parsed = parseIncoming(body);
+  // C-01 (2026-12-09): sem tipo, mas com contato e e-mail = a IA acionou o
+  // pedido antes de gravar os campos. Em vez de 400 (pedido sumia e a IA
+  // já tinha dito "Registrei"), relê o contato e guarda como "pendente".
+  let incompleto: string | null = null;
+  if (!parsed.ok && isMissingTipo(parsed.error)) {
+    const flat = flatBody(body);
+    const cid = String(flat?.contact_id ?? flat?.contactId ?? "").trim();
+    if (flat && cid) {
+      await new Promise((r) => setTimeout(r, RECOVER_WAIT_MS));
+      const merged = mergeFromContact(flat, await readContactPedido(cid));
+      const tipo = inferTipo(merged);
+      const again = tipo ? parseIncoming({ ...merged, tipo }) : null;
+      if (tipo && again?.ok) {
+        parsed = again;
+        incompleto = incompleteMotivo(tipo, missingFor(tipo, merged));
+      } else {
+        await appendLog(makeLogEntry({
+          slug: requestsSlug(), account: "Comunidade", action: "agent", by: "painel", kind: "log", status: "pending",
+          title: `Pedido SaaS sem tipo do contato ${cid}: não registrado`.slice(0, 300),
+          detail: "A IA acionou o workflow Pedido de serviço sem gravar pedido_tipo e os campos não deixam deduzir o tipo. Ver a conversa e registrar à mão.",
+        }));
+      }
+    }
+  }
   if (!parsed.ok) return err(400, parsed.error);
+
+  if (incompleto) {
+    const r = { ...makeRequest(parsed.req), status: "pendente" as const, motivo: incompleto };
+    try {
+      await mutateState((s) => {
+        if (!s.requests.some((x) => x.id === r.id)) s.requests.push(r);
+      });
+    } catch {
+      return err(502, "The internal storage did not answer");
+    }
+    await appendLog(makeLogEntry({
+      slug: r.slug, account: "Comunidade", action: "agent", by: "painel", kind: "log", status: "pending",
+      title: `Pedido SaaS ${r.tipo} de ${r.solicitanteEmail}: pendente (chegou incompleto)`.slice(0, 300),
+      detail: r.motivo.slice(0, 500),
+    }));
+    const notified = await notifyHighLevel(r);
+    return NextResponse.json({ ok: true, id: r.id, tipo: r.tipo, status: r.status, mensagem: replyText(r), motivo: r.motivo, notified, incompleto: true });
+  }
 
   if (parsed.req.tipo === "stevo") {
     const cutoff = Date.now() - 24 * 3600 * 1000;
