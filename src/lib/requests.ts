@@ -19,6 +19,7 @@ import { createHash } from "crypto";
 import { ACCOUNTS } from "./accounts";
 import { getAgencyAccessToken } from "./agency";
 import { getPitToken } from "./pit";
+import { contactPedidoFields } from "./requests-recover";
 import { appendLog, makeLogEntry, mutateState, stateConfigured } from "./state";
 
 const HL_BASE = "https://services.leadconnectorhq.com";
@@ -685,6 +686,28 @@ async function sendViaWorkflow(r: ServiceRequest): Promise<boolean> {
     return add.ok;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Relê os campos pedido_* do contato na Comunidade (pedido incompleto, C-01).
+ * Devolve {} se não der para ler; nunca lança.
+ */
+export async function readContactPedido(contactId: string): Promise<Record<string, string>> {
+  const a = ACCOUNTS.find((x) => x.slug === requestsSlug());
+  if (!a || !contactId) return {};
+  const pit = await getPitToken(a);
+  if (!pit) return {};
+  try {
+    const res = await fetch(`${HL_BASE}/contacts/${encodeURIComponent(contactId)}`, {
+      headers: { Authorization: `Bearer ${pit}`, Version: "2021-07-28", Accept: "application/json" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) return {};
+    return contactPedidoFields(await res.json());
+  } catch {
+    return {};
   }
 }
 
