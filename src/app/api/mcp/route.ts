@@ -118,7 +118,7 @@ const TOOLS: ToolDef[] = [
         slug: { type: "string", description: "Account slug from panel_status" },
         conversation_id: { type: "string", description: "Conversation id from list_conversations, for a REPLY inside an existing conversation. Omit it to send a FIRST message to a contact: a new conversation is created, and contact_id is then required." },
         contact_id: { type: "string", description: "Contact id from list_contacts (search by phone or name). Required when conversation_id is omitted (first message). In reply mode it is normally omitted: the tool resolves the conversation's contact on the server." },
-        type: { type: "string", enum: ["WhatsApp", "SMS", "IG", "FB", "Email", "Live_Chat"], description: "Channel type. WhatsApp = native HighLevel WhatsApp (required on comunidade-magnetic-flows). SMS = SMS, or WhatsApp through Wazzy on accounts that use Wazzy; refused on comunidade-magnetic-flows (only exception: Lucas's direct channel with 2 named partner contacts)." },
+        type: { type: "string", enum: ["WhatsApp", "SMS", "IG", "FB", "Email", "Live_Chat"], description: "Channel type. WhatsApp = native HighLevel WhatsApp (required on comunidade-magnetic-flows). SMS = SMS, or WhatsApp through Wazzy on accounts that use Wazzy; refused on comunidade-magnetic-flows (only exception: Lucas's direct channel with a short list of named partner contacts that Lucas released in writing; send_message only)." },
         by: { type: "string", description: "Your agent name (recorded in the panel log for rule-27 exceptions)" },
         message: { type: "string", description: "The message text" },
         subject: { type: "string", description: "Email subject, required when type is Email" },

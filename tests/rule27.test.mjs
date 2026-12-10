@@ -6,8 +6,15 @@ import { RULE27_SMS_EXCEPTIONS, rule27Block, rule27Exception } from "../src/lib/
 
 const COM = "comunidade-magnetic-flows";
 
-test("exception list is exactly the 3 named contacts", () => {
-  assert.deepEqual(Object.keys(RULE27_SMS_EXCEPTIONS).sort(), ["Lkr5PDjY6KmAgkuVNBeE", "MY2TjxzUb4FiKOk3NEXJ", "QX7QQzgbE5pu7ETAcoGn"]);
+test("exception list is exactly the 4 named contacts", () => {
+  assert.deepEqual(Object.keys(RULE27_SMS_EXCEPTIONS).sort(), ["Lkr5PDjY6KmAgkuVNBeE", "MY2TjxzUb4FiKOk3NEXJ", "QX7QQzgbE5pu7ETAcoGn", "XXX1iNfcmyhprmzEaPEh"]);
+});
+
+test("Luiz Lira may get SMS on the Comunidade via send_message", () => {
+  assert.equal(rule27Exception(COM, "SMS", "XXX1iNfcmyhprmzEaPEh"), "Luiz Lira");
+  assert.equal(rule27Block(COM, "SMS", "XXX1iNfcmyhprmzEaPEh"), null);
+  assert.equal(rule27Block(COM, "WhatsApp", "XXX1iNfcmyhprmzEaPEh"), null);
+  assert.notEqual(rule27Block(COM, "SMS"), null, "hl_request (no contact) stays blocked");
 });
 
 test("Henrique Cunha may get SMS on the Comunidade via send_message", () => {

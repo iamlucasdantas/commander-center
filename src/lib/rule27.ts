@@ -12,10 +12,13 @@ export const RULE27_SLUGS = new Set(["comunidade-magnetic-flows"]);
 //   - Rodrigo Mendes e Henrique Diniz: pedido do Lucas ao Ted em 04/12 (PR #21).
 //   - Henrique Cunha: pedido do Lucas ao Tite em 06/12, lembrete do suporte
 //     ("Pode mandar pro Henrique Cunha"); conversa WOFtiF6irRxznCT2xYPb.
+//   - Luiz Lira: parceiro do pós-jogo; Lucas liberou o Roberto Carlos em 09/12
+//     ("se eu liberar ele para o Lira, ele tem que liberar"); conversa oHuDi4LLV7oYoaFvp6V6.
 export const RULE27_SMS_EXCEPTIONS: Readonly<Record<string, string>> = {
   MY2TjxzUb4FiKOk3NEXJ: "Rodrigo Mendes",
   Lkr5PDjY6KmAgkuVNBeE: "Henrique Diniz",
   QX7QQzgbE5pu7ETAcoGn: "Henrique Cunha",
+  XXX1iNfcmyhprmzEaPEh: "Luiz Lira",
 };
 
 export const RULE27_MESSAGE =
